@@ -130,9 +130,12 @@ class HeaderParser:
 # который отдаёт нужный vhost по заголовку Host.
 # ВАЖНО: релей принимает только SNI telegram.org / google.com — SNI вида
 # web.telegram.org рвёт TLS-хендшейк.
-# Адрес релея можно переопределить без правки кода:
+# Адрес релея задаётся только явно:
 #   YT_PROXY_TELEGRAM_RELAY=10.0.0.1,10.0.0.2 python3 proxy.py
-DEFAULT_TELEGRAM_RELAYS = ['81.200.113.186']
+# Раньше здесь стоял 81.200.113.186, но тот хост давно отдаёт чужой сайт
+# (парковку Beget), из-за чего браузер показывал постороннюю страницу вместо
+# Telegram. Пустой список = обычное разрешение имён через DoH.
+DEFAULT_TELEGRAM_RELAYS = []
 TELEGRAM_RELAY_ENV = 'YT_PROXY_TELEGRAM_RELAY'
 
 
@@ -333,11 +336,13 @@ async def resolve_ips(host: str) -> list:
     # а если он недоступен — остаётся системный DNS.
     trusted_target = host_in(host, relay_domains()) or host_in(host, connect_allowlist())
 
-    # Старый путь Telegram — SNI-swap на внешний relay-nginx. Он остаётся только
-    # там, где релей не настроен: тот nginx давно отдаёт чужую страницу, и для
-    # домена, отданного нашему релею, нужен обычный DNS.
-    if is_telegram_host(host) and not trusted_target:
-        return telegram_relay_ips()
+    # Старый путь Telegram — SNI-swap на внешний relay-nginx. Он включается
+    # только явно (YT_PROXY_TELEGRAM_RELAY): дефолтный хост давно отдаёт чужую
+    # страницу, и молчаливая подмена контента хуже честной ошибки.
+    legacy_relay = telegram_relay_ips()
+
+    if is_telegram_host(host) and not trusted_target and legacy_relay:
+        return legacy_relay
 
     cached = _cache_get(host)
 
@@ -436,17 +441,25 @@ TELEGRAM_DOMAINS = [
     'relay-chat.adw.team',
     'panel.adw.team',
 ]
-# Instagram и TikTok: их фронты (Meta Edge, Akamai/TikTok) выбирают сайт по SNI
-# и, в отличие от Google Edge, его не игнорируют. Подменить SNI на google.com
-# нельзя — такой сайт на этом фронте не обслуживается. Поэтому домены идут
-# обычным туннелем, а их настоящие проблемы решаются иначе:
-#   • DNS по HTTPS — провайдер подменяет instagram.com на 127.0.0.1;
+# Instagram, Facebook и TikTok: их фронты (Meta Edge, Akamai/TikTok) выбирают
+# сайт по SNI и, в отличие от Google Edge, его не игнорируют. Подменить SNI на
+# google.com нельзя — такой сайт на этом фронте не обслуживается. Поэтому
+# домены идут обычным туннелем, а их настоящие проблемы решаются иначе:
+#   • DNS по HTTPS — провайдер подменяет instagram.com/facebook.com на 127.0.0.1;
 #   • перебор всех адресов — часть IP Meta заблэкхолена;
 #   • релей (YT_PROXY_RELAY) — когда недоступны сами адреса.
 INSTAGRAM_DOMAINS = [
     'instagram.com',
     'cdninstagram.com',   # scontent*.cdninstagram.com — фото и видео
-    'fbcdn.net',          # CNAME медиа Instagram
+    'fbcdn.net',          # CNAME медиа Instagram и Facebook
+]
+FACEBOOK_DOMAINS = [
+    'facebook.com',
+    'fb.com',
+    'facebook.net',       # статика и служебные поддомены
+    'messenger.com',      # веб-мессенджер
+    'fbsbx.com',          # www.fbsbx.com — двухшаговая проверка входа
+    'arkoselabs.com',     # капча Arkose Labs внутри проверки Facebook
 ]
 TIKTOK_DOMAINS = [
     'tiktok.com',
@@ -458,7 +471,7 @@ TIKTOK_DOMAINS = [
     'ibytedtos.com',
     'byteoversea.com',
 ]
-SOCIAL_DOMAINS = INSTAGRAM_DOMAINS + TIKTOK_DOMAINS
+SOCIAL_DOMAINS = INSTAGRAM_DOMAINS + FACEBOOK_DOMAINS + TIKTOK_DOMAINS
 # Gemini: Google блокирует по стране IP, поэтому TLS остаётся сквозным (MITM тут
 # вреден — клиент должен видеть настоящий сертификат Google), а маршрутизация
 # решается релеем в поддерживаемой стране (YT_PROXY_GEMINI_RELAY).
@@ -473,6 +486,11 @@ GEMINI_DOMAINS = [
     'cloudresourcemanager.googleapis.com', # выбор проекта в CLI
     'iamcredentials.googleapis.com',
     'monitoring.googleapis.com',           # телеметрия Gemini CLI
+    # Веб-клиент Gemini и AI Studio в браузере: те же проверки региона по IP.
+    'gemini.google.com',
+    'aistudio.google.com',
+    'alkalimakersuite-pa.clients6.google.com',  # бэкенд чата gemini.google.com
+    'waa-pa.clients6.google.com',               # эксперименты веб-клиента
 ]
 MITM_DOMAINS = YOUTUBE_DOMAINS + TELEGRAM_DOMAINS
 
@@ -537,18 +555,54 @@ def host_in(host: str, domains) -> bool:
     return False
 
 
-def relay_endpoint() -> tuple:
-    """Адрес релея (host, port) из YT_PROXY_RELAY или None."""
-    raw = os.environ.get(RELAY_ENV, '').strip()
+RELAY_KINDS = {
+    'http': 'http',
+    'https': 'http',
+    'socks': 'socks5',
+    'socks5': 'socks5',
+    'socks5h': 'socks5',
+}
+# Порт по умолчанию: HTTP-прокси у нас слушает 8443, SOCKS5 (Tor, ssh -D) — 1080.
+RELAY_DEFAULT_PORTS = {'http': 8443, 'socks5': 1080}
+
+
+def parse_relay(raw: str) -> tuple:
+    """Разбирает адрес релея: `host:port`, `http://host:port`, `socks5://host:port`.
+
+    Возвращает (kind, host, port), где kind — 'http' (CONNECT) или 'socks5'.
+    SOCKS5 нужен, когда выход даёт VPN-клиент или Tor, а не HTTP-прокси.
+    """
+    text = raw.strip()
+    kind = 'http'
+
+    if '://' in text:
+        scheme, text = text.split('://', 1)
+        kind = RELAY_KINDS.get(scheme.strip().lower(), 'http')
+
+    host, port = parse_host_port(text, RELAY_DEFAULT_PORTS[kind])
+
+    return kind, host, port
+
+
+def relay_spec(env_name: str):
+    """(kind, host, port) релея из переменной окружения или None."""
+    raw = os.environ.get(env_name, '').strip()
 
     if not raw:
         return None
 
-    return parse_host_port(raw, 8443)
+    return parse_relay(raw)
+
+
+def relay_endpoint() -> tuple:
+    """Адрес релея (host, port) из YT_PROXY_RELAY или None."""
+    spec = relay_spec(RELAY_ENV)
+
+    return (spec[1], spec[2]) if spec else None
 
 
 def relay_domains() -> list:
-    """Домены, которые уходят через общий релей: YT_PROXY_RELAY_DOMAINS или Instagram+TikTok+Gemini."""
+    """Домены, которые уходят через общий релей: YT_PROXY_RELAY_DOMAINS или Instagram+Facebook+TikTok+Gemini."""
     raw = os.environ.get(RELAY_DOMAINS_ENV, '').strip()
 
     if not raw:
@@ -557,14 +611,9 @@ def relay_domains() -> list:
     return [item.strip().lower() for item in raw.replace(';', ',').split(',') if item.strip()]
 
 
-def relay_auth_header() -> str:
-    """Заголовок Proxy-Authorization для релея: YT_PROXY_RELAY_AUTH=user:pass."""
-    raw = os.environ.get(RELAY_AUTH_ENV, '').strip()
-
-    if not raw:
-        return ''
-
-    return basic_auth_header(raw)
+def relay_credentials(env_name: str) -> str:
+    """Логин:пароль релея сырым текстом: HTTP-путь кодирует его сам, SOCKS5 передаёт как есть."""
+    return os.environ.get(env_name, '').strip()
 
 
 def basic_auth_header(credentials: str) -> str:
@@ -579,44 +628,41 @@ def is_gemini_host(host: str) -> bool:
 
 def gemini_relay_endpoint() -> tuple:
     """Адрес релея для Gemini из YT_PROXY_GEMINI_RELAY или None."""
-    raw = os.environ.get(GEMINI_RELAY_ENV, '').strip()
+    spec = relay_spec(GEMINI_RELAY_ENV)
 
-    if not raw:
-        return None
-
-    return parse_host_port(raw, 8443)
+    return (spec[1], spec[2]) if spec else None
 
 
-def gemini_relay_auth_header() -> str:
+def gemini_relay_credentials() -> str:
     """Пароль релея Gemini: YT_PROXY_GEMINI_RELAY_AUTH, а для того же адреса, что и общий релей, — YT_PROXY_RELAY_AUTH."""
-    raw = os.environ.get(GEMINI_RELAY_AUTH_ENV, '').strip()
+    raw = relay_credentials(GEMINI_RELAY_AUTH_ENV)
 
     if raw:
-        return basic_auth_header(raw)
+        return raw
 
     if gemini_relay_endpoint() == relay_endpoint():
-        return relay_auth_header()
+        return relay_credentials(RELAY_AUTH_ENV)
 
     return ''
 
 
 def relay_target(host: str):
-    """(endpoint, auth_header) релея для хоста или None.
+    """(kind, host, port, credentials) релея для хоста или None.
 
     Сначала отдельный релей Gemini, затем общий — но только для доменов из его
     списка. Так трафик Gemini можно вывести в другую страну, не трогая
     маршрутизацию Instagram/Telegram.
     """
     if is_gemini_host(host):
-        endpoint = gemini_relay_endpoint()
+        spec = relay_spec(GEMINI_RELAY_ENV)
 
-        if endpoint:
-            return endpoint, gemini_relay_auth_header()
+        if spec:
+            return (*spec, gemini_relay_credentials())
 
-    endpoint = relay_endpoint()
+    spec = relay_spec(RELAY_ENV)
 
-    if endpoint and host_in(host, relay_domains()):
-        return endpoint, relay_auth_header()
+    if spec and host_in(host, relay_domains()):
+        return (*spec, relay_credentials(RELAY_AUTH_ENV))
 
     return None
 
@@ -687,9 +733,13 @@ def extra_ips(host: str) -> list:
     return result
 
 
-async def open_via_relay(relay: tuple, host: str, port: int, auth: str = ''):
-    """Просит релей открыть CONNECT к цели и возвращает готовый туннель."""
-    relay_host, relay_port = relay
+async def open_via_relay(relay: tuple, host: str, port: int, credentials: str = ''):
+    """Открывает туннель к цели через релей: HTTP CONNECT или SOCKS5."""
+    kind, relay_host, relay_port = relay
+
+    if kind == 'socks5':
+        return await open_via_socks5((relay_host, relay_port), host, port, credentials)
+
     reader, writer = await asyncio.wait_for(
         asyncio.open_connection(relay_host, relay_port), timeout=CONNECT_TIMEOUT
     )
@@ -697,8 +747,8 @@ async def open_via_relay(relay: tuple, host: str, port: int, auth: str = ''):
     try:
         lines = [f'CONNECT {host}:{port} HTTP/1.1', f'Host: {host}:{port}']
 
-        if auth:
-            lines.append(f'Proxy-Authorization: {auth}')
+        if credentials:
+            lines.append(f'Proxy-Authorization: {basic_auth_header(credentials)}')
 
         writer.write(('\r\n'.join(lines) + '\r\n\r\n').encode('latin-1'))
         await writer.drain()
@@ -710,6 +760,70 @@ async def open_via_relay(relay: tuple, host: str, port: int, auth: str = ''):
 
         if not status.startswith('HTTP/1.') or b' 200' not in response.split(b'\r\n', 1)[0] + b' ':
             raise ConnectionError(f'релей ответил: {status}')
+
+        return reader, writer
+    except Exception:
+        writer.close()
+        raise
+
+
+async def open_via_socks5(relay: tuple, host: str, port: int, credentials: str = ''):
+    """Туннель через SOCKS5: Tor, VPN-клиент, `ssh -D` — любой локальный SOCKS."""
+    reader, writer = await asyncio.wait_for(
+        asyncio.open_connection(relay[0], relay[1]), timeout=CONNECT_TIMEOUT
+    )
+
+    try:
+        writer.write(b'\x05\x02\x00\x02' if credentials else b'\x05\x01\x00')
+        await writer.drain()
+
+        version, method = await asyncio.wait_for(reader.readexactly(2), timeout=CONNECT_TIMEOUT)
+
+        if version != 5:
+            raise ConnectionError('релей ответил не по SOCKS5')
+
+        if method == 2:
+            user, _, password = credentials.partition(':')
+            user_bytes, password_bytes = user.encode('utf-8'), password.encode('utf-8')
+            writer.write(
+                b'\x01' + bytes([len(user_bytes)]) + user_bytes
+                + bytes([len(password_bytes)]) + password_bytes
+            )
+            await writer.drain()
+            _, status = await asyncio.wait_for(reader.readexactly(2), timeout=CONNECT_TIMEOUT)
+
+            if status != 0:
+                raise ConnectionError('SOCKS5: неверный логин или пароль')
+        elif method != 0:
+            raise ConnectionError(f'SOCKS5: метод авторизации {method} не поддержан')
+
+        try:
+            address = ipaddress.ip_address(host)
+            atyp = b'\x01' if address.version == 4 else b'\x04'
+            raw_address = address.packed
+        except ValueError:
+            # Имя передаём как есть: резолвит релей, а не мы (важно для Tor).
+            name = host.encode('idna')
+            atyp = b'\x03'
+            raw_address = bytes([len(name)]) + name
+
+        writer.write(b'\x05\x01\x00' + atyp + raw_address + struct.pack('>H', port))
+        await writer.drain()
+
+        _, reply, _, bound_type = await asyncio.wait_for(reader.readexactly(4), timeout=CONNECT_TIMEOUT)
+
+        if bound_type == 1:
+            await reader.readexactly(4)
+        elif bound_type == 4:
+            await reader.readexactly(16)
+        elif bound_type == 3:
+            (length,) = await reader.readexactly(1)
+            await reader.readexactly(length)
+
+        await reader.readexactly(2)
+
+        if reply != 0:
+            raise ConnectionError(f'SOCKS5: CONNECT отклонён (код {reply})')
 
         return reader, writer
     except Exception:
@@ -805,10 +919,10 @@ async def open_tunnel(host: str, port: int):
     target = relay_target(host)
 
     if target is not None:
-        relay, auth = target
+        kind, relay_host, relay_port, credentials = target
         try:
-            log.info(f'🛰️ Через релей {relay[0]}:{relay[1]}: {host}:{port}')
-            return await open_via_relay(relay, host, port, auth)
+            log.info(f'🛰️ Через релей {relay_host}:{relay_port} ({kind}): {host}:{port}')
+            return await open_via_relay((kind, relay_host, relay_port), host, port, credentials)
         except Exception as exc:
             log.warning(f'⚠️ Релей не открыл {host}:{port}: {exc!r}')
             log.info('↩️ Пробуем напрямую')
@@ -1374,6 +1488,10 @@ SOCIAL_CHECKS = {
         ('www.instagram.com', '/'),
         ('scontent.cdninstagram.com', '/'),
     ),
+    'facebook': (
+        ('www.facebook.com', '/'),
+        ('www.fbsbx.com', '/'),
+    ),
     'tiktok': (
         ('www.tiktok.com', '/'),
     ),
@@ -1419,7 +1537,7 @@ async def _probe_https(host: str, path: str = '/') -> list:
 
 
 def cli_check_social(name: str) -> int:
-    """`--check-instagram` / `--check-tiktok`: DNS, TLS и ответ сервиса по каждому адресу."""
+    """`--check-instagram` / `--check-facebook` / `--check-tiktok`: DNS, TLS и ответ сервиса по каждому адресу."""
     relay = relay_endpoint()
     log.info(
         f"Проверка {name}: DoH="
@@ -1541,35 +1659,99 @@ def _gemini_probe_direct(ips: list, host: str, path: str, key: str) -> tuple:
     raise ConnectionError(f'нет TLS ни к одному адресу {host}: {last_error!r}')
 
 
-def _gemini_probe_relay(relay: tuple, auth: str, host: str, path: str, key: str) -> tuple:
-    """То же, но через релей: CONNECT, затем TLS и запрос."""
-    sock = socket.create_connection(relay, timeout=CONNECT_TIMEOUT)
+def _recv_exact(sock, size: int) -> bytes:
+    """Дочитывает ровно size байт из блокирующего сокета."""
+    data = b''
+
+    while len(data) < size:
+        chunk = sock.recv(size - len(data))
+
+        if not chunk:
+            raise ConnectionError('релей закрыл соединение')
+
+        data += chunk
+
+    return data
+
+
+def _socks5_connect(sock, host: str, port: int, credentials: str) -> None:
+    """SOCKS5-рукопожатие на блокирующем сокете — для диагностики."""
+    sock.sendall(b'\x05\x02\x00\x02' if credentials else b'\x05\x01\x00')
+    version, method = _recv_exact(sock, 2)
+
+    if version != 5:
+        raise ConnectionError('релей ответил не по SOCKS5')
+
+    if method == 2:
+        user, _, password = credentials.partition(':')
+        user_bytes, password_bytes = user.encode('utf-8'), password.encode('utf-8')
+        sock.sendall(
+            b'\x01' + bytes([len(user_bytes)]) + user_bytes
+            + bytes([len(password_bytes)]) + password_bytes
+        )
+
+        if _recv_exact(sock, 2)[1] != 0:
+            raise ConnectionError('SOCKS5: неверный логин или пароль')
+    elif method != 0:
+        raise ConnectionError(f'SOCKS5: метод авторизации {method} не поддержан')
 
     try:
-        lines = [f'CONNECT {host}:443 HTTP/1.1', f'Host: {host}:443']
+        address = ipaddress.ip_address(host)
+        atyp = b'\x01' if address.version == 4 else b'\x04'
+        raw_address = address.packed
+    except ValueError:
+        name = host.encode('idna')
+        atyp = b'\x03'
+        raw_address = bytes([len(name)]) + name
 
-        if auth:
-            lines.append(f'Proxy-Authorization: {auth}')
+    sock.sendall(b'\x05\x01\x00' + atyp + raw_address + struct.pack('>H', port))
+    _, reply, _, bound_type = _recv_exact(sock, 4)
 
-        sock.sendall(('\r\n'.join(lines) + '\r\n\r\n').encode('latin-1'))
+    if bound_type == 1:
+        _recv_exact(sock, 4)
+    elif bound_type == 4:
+        _recv_exact(sock, 16)
+    elif bound_type == 3:
+        _recv_exact(sock, _recv_exact(sock, 1)[0])
 
-        head = b''
+    _recv_exact(sock, 2)
 
-        while b'\r\n\r\n' not in head:
-            chunk = sock.recv(4096)
+    if reply != 0:
+        raise ConnectionError(f'SOCKS5: CONNECT отклонён (код {reply})')
 
-            if not chunk:
-                raise ConnectionError('релей закрыл соединение')
 
-            head += chunk
+def _gemini_probe_relay(relay: tuple, credentials: str, host: str, path: str, key: str) -> tuple:
+    """То же, но через релей (HTTP CONNECT или SOCKS5), затем TLS и запрос."""
+    kind, relay_host, relay_port = relay
+    sock = socket.create_connection((relay_host, relay_port), timeout=CONNECT_TIMEOUT)
 
-        status_line = head.split(b'\r\n', 1)[0].decode('latin-1')
+    try:
+        if kind == 'socks5':
+            _socks5_connect(sock, host, 443, credentials)
+        else:
+            lines = [f'CONNECT {host}:443 HTTP/1.1', f'Host: {host}:443']
 
-        if b' 200' not in status_line.encode('latin-1'):
-            raise ConnectionError(f'релей ответил: {status_line}')
+            if credentials:
+                lines.append(f'Proxy-Authorization: {basic_auth_header(credentials)}')
+
+            sock.sendall(('\r\n'.join(lines) + '\r\n\r\n').encode('latin-1'))
+            head = b''
+
+            while b'\r\n\r\n' not in head:
+                chunk = sock.recv(4096)
+
+                if not chunk:
+                    raise ConnectionError('релей закрыл соединение')
+
+                head += chunk
+
+            status_line = head.split(b'\r\n', 1)[0].decode('latin-1')
+
+            if b' 200' not in status_line.encode('latin-1'):
+                raise ConnectionError(f'релей ответил: {status_line}')
 
         with ssl.create_default_context().wrap_socket(sock, server_hostname=host) as tls:
-            return relay[0], *_gemini_exchange(tls, host, path, key)
+            return relay_host, *_gemini_exchange(tls, host, path, key)
     finally:
         sock.close()
 
@@ -1583,7 +1765,7 @@ def cli_check_gemini() -> int:
 
     log.info(
         f"Проверка Gemini API: ключ={'есть' if key else 'нет — вердикт будет приблизительным'}, "
-        f"релей={target[0][0] + ':' + str(target[0][1]) if target else 'нет'}"
+        f"релей={f'{target[0]} {target[1]}:{target[2]}' if target else 'нет'}"
     )
 
     results = []
@@ -1600,10 +1782,12 @@ def cli_check_gemini() -> int:
         log.error(f'   нет соединения: {exc!r}')
 
     if target:
-        relay, auth = target
-        log.info(f'-- через релей ({relay[0]}:{relay[1]})')
+        kind, relay_host, relay_port, credentials = target
+        log.info(f'-- через релей ({kind} {relay_host}:{relay_port})')
         try:
-            address, status, body = _gemini_probe_relay(relay, auth, host, path, key)
+            address, status, body = _gemini_probe_relay(
+                (kind, relay_host, relay_port), credentials, host, path, key
+            )
             verdict = _gemini_verdict(status, body)
             log.info(f'   {address}: HTTP {status} — {GEMINI_VERDICT_TEXT[verdict]}')
             results.append(verdict)
@@ -1659,6 +1843,8 @@ if __name__ == '__main__':
         sys.exit(cli_check_telegram())
     if '--check-instagram' in args:
         sys.exit(cli_check_social('instagram'))
+    if '--check-facebook' in args:
+        sys.exit(cli_check_social('facebook'))
     if '--check-tiktok' in args:
         sys.exit(cli_check_social('tiktok'))
     if '--check-gemini' in args:

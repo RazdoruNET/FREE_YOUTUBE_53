@@ -89,7 +89,7 @@ async def main():
         # 7. Instagram и TikTok идут обычным туннелем (без MITM). Доступность
         # зависит от сети: часть адресов Meta провайдер блэкхолит, поэтому
         # печатаем результат, но из-за него тест не валим.
-        for social in ("www.instagram.com", "www.tiktok.com"):
+        for social in ("www.instagram.com", "www.facebook.com", "www.tiktok.com"):
             resp = await test_domain("127.0.0.1", PROXY_PORT, social, 443)
             print(f"ℹ️ {social}: {resp} (проверка сети, на итог не влияет)", flush=True)
 

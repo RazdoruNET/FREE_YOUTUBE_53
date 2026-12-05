@@ -14,6 +14,9 @@
 
 const vscode = require('vscode');
 const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 const VENDOR = 'gemini-worker';
 const SECRET_KEY = 'geminiWorker.apiKey';
@@ -22,6 +25,31 @@ const SYSTEM_ROLE = 3;
 const CONFIG_SECTION = 'geminiWorker';
 const MODELS_TTL_MS = 5 * 60 * 1000;
 const MODELS_TIMEOUT_MS = 15000;
+// Снимок последнего запроса списка моделей: сюда смотрит диагностика, когда
+// непонятно, что именно вернул ключ.
+const MODELS_DUMP_FILE = path.join(os.tmpdir(), 'gemini-worker-models.json');
+
+function isPreview(modelId) {
+  return /preview|exp|latest/i.test(modelId);
+}
+
+function sortModels(models) {
+  return [...models].sort((left, right) => {
+    const preview = Number(isPreview(left.id)) - Number(isPreview(right.id));
+
+    return preview !== 0 ? preview : right.id.localeCompare(left.id);
+  });
+}
+
+function dumpModels(details) {
+  try {
+    fs.writeFileSync(MODELS_DUMP_FILE, JSON.stringify({ at: new Date().toISOString(), ...details }, null, 2));
+  } catch {
+    // Диагностика не должна ломать работу провайдера.
+  }
+
+  console.log('[gemini-worker] models:', JSON.stringify(details));
+}
 
 function config() {
   return vscode.workspace.getConfiguration(CONFIG_SECTION);
@@ -205,6 +233,7 @@ class GeminiWorkerProvider {
       this.modelsError = 'Не задан API-ключ';
       this.models = fallback;
       this.modelsStamp = Date.now();
+      dumpModels({ baseUrl: baseUrl(), keyPresent: false, ok: false, error: this.modelsError, models: [] });
       return this.models;
     }
 
@@ -219,16 +248,26 @@ class GeminiWorkerProvider {
         throw new Error(payload?.error?.message || `HTTP ${response.status}`);
       }
 
-      const models = (payload.models || [])
-        .filter((model) => (model.supportedGenerationMethods || []).includes('generateContent'))
-        .map((model) => ({
-          id: String(model.name || '').replace(/^models\//, ''),
-          name: model.displayName || String(model.name || '').replace(/^models\//, ''),
-          maxInputTokens: model.inputTokenLimit || 1048576,
-          maxOutputTokens: model.outputTokenLimit || 65536,
-          fromApi: true,
-        }))
-        .filter((model) => model.id);
+      const all = Array.isArray(payload.models) ? payload.models : [];
+      const models = sortModels(
+        all
+          .filter((model) => (model.supportedGenerationMethods || []).includes('generateContent'))
+          .map((model) => ({
+            id: String(model.name || '').replace(/^models\//, ''),
+            name: model.displayName || String(model.name || '').replace(/^models\//, ''),
+            maxInputTokens: model.inputTokenLimit || 1048576,
+            maxOutputTokens: model.outputTokenLimit || 65536,
+            fromApi: true,
+          }))
+          .filter((model) => model.id),
+      );
+      dumpModels({
+        baseUrl: baseUrl(),
+        keyPresent: true,
+        ok: true,
+        apiModels: all.length,
+        models: models.map((model) => model.id),
+      });
 
       if (!models.length) {
         throw new Error('API вернул пустой список моделей');
@@ -239,6 +278,7 @@ class GeminiWorkerProvider {
     } catch (error) {
       this.modelsError = `${error && error.message ? error.message : error}`;
       this.models = fallback;
+      dumpModels({ baseUrl: baseUrl(), keyPresent: true, ok: false, error: this.modelsError, models: [] });
     }
 
     this.modelsStamp = Date.now();
@@ -486,6 +526,10 @@ function activate(context) {
     vscode.commands.registerCommand('geminiWorker.showStatus', () => showStatus(provider)),
     vscode.lm.registerLanguageModelChatProvider(VENDOR, provider),
   );
+
+  // Список моделей нужен и пикеру, и диагностике: забираем его сразу, чтобы
+  // снимок /tmp/gemini-worker-models.json появился без ручных действий.
+  void provider.listModels().catch(() => undefined);
 
   // Copilot Chat опрашивает провайдеров при своей активации: подталкиваем его,
   // иначе модели могут не появиться в списке до первого открытия чата.
