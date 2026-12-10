@@ -42,16 +42,10 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          # Одна аннотация с хвостом лога: их число ограничено, а причина
-          # падения должна быть видна без доступа к логам Actions.
-          for log in build.log test.log; do
+          # Аннотация с хвостом лога: причина падения видна без доступа к логам.
+          for log in build.log test.log push.log; do
             [ -f "$log" ] || continue
-            python - "$log" <<'PY'
-          import sys
-          lines = open(sys.argv[1], encoding='utf-8', errors='replace').read().splitlines()[-30:]
-          body = '%0A'.join(line.replace('%', '%25') for line in lines)
-          print('::error title=Лог {}::{}'.format(sys.argv[1], body))
-          PY
+            python -c 'import sys; l=open(sys.argv[1],encoding="utf-8",errors="replace").read().splitlines(); t=[" | ".join([x for x in l if "ERROR" in x or "Traceback" in x or "error" in x][-6:])] ; body="%0A".join((t+l[-25:]) if t else l[-25:]); print("::error title=log {}::{}".format(sys.argv[1], body.replace("%","%25")))' "$log"
           done
       - uses: actions/upload-artifact@v4
         with:

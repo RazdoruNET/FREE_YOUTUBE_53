@@ -34,13 +34,17 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push --all-tags "$IMAGE"
+          set -o pipefail
+          {
+            echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+            docker push --all-tags "$IMAGE"
+          } 2>&1 | tee push.log
       - name: Диагностика
         if: failure()
         shell: bash
         run: |
-          [ -f build.log ] || exit 0
-          while IFS= read -r line; do
-            echo "::error file=build.log::$line"
-          done < <(tail -n 25 build.log)
+          # Аннотация с хвостом лога: причина падения видна без доступа к логам.
+          for log in build.log test.log push.log; do
+            [ -f "$log" ] || continue
+            python -c 'import sys; l=open(sys.argv[1],encoding="utf-8",errors="replace").read().splitlines(); t=[" | ".join([x for x in l if "ERROR" in x or "Traceback" in x or "error" in x][-6:])] ; body="%0A".join((t+l[-25:]) if t else l[-25:]); print("::error title=log {}::{}".format(sys.argv[1], body.replace("%","%25")))' "$log"
+          done
