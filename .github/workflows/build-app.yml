@@ -42,12 +42,16 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          # Аннотации видны без доступа к логам: так причина падения не теряется.
+          # Одна аннотация с хвостом лога: их число ограничено, а причина
+          # падения должна быть видна без доступа к логам Actions.
           for log in build.log test.log; do
             [ -f "$log" ] || continue
-            while IFS= read -r line; do
-              echo "::error file=$log::$line"
-            done < <(tail -n 25 "$log")
+            python - "$log" <<'PY'
+          import sys
+          lines = open(sys.argv[1], encoding='utf-8', errors='replace').read().splitlines()[-30:]
+          body = '%0A'.join(line.replace('%', '%25') for line in lines)
+          print('::error title=Лог {}::{}'.format(sys.argv[1], body))
+          PY
           done
       - uses: actions/upload-artifact@v4
         with:
