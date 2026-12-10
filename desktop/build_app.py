@@ -22,6 +22,10 @@ import sys
 import tarfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from desktop import backend  # noqa: E402  (после настройки sys.path)
+
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / 'desktop' / 'build'
 DIST = BUILD / 'dist'
@@ -140,6 +144,7 @@ def main(argv=None) -> int:
     parser.add_argument('--no-package', action='store_true',
                         help='только PyInstaller, без dmg/zip/tar.gz')
     args = parser.parse_args(argv)
+    backend.enable_utf8_stdio()
 
     build_pyinstaller(args.target)
     artifacts = []

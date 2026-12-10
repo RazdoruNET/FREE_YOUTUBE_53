@@ -18,6 +18,7 @@ UNREGISTER_FLAG = '--unregister-browsers'
 
 
 def main(argv=None) -> int:
+    backend.enable_utf8_stdio()
     args = list(sys.argv[1:] if argv is None else argv)
 
     if backend.WORKER_FLAG in args:

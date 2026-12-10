@@ -85,6 +85,15 @@ def worker_command(*args: str) -> list:
     return [sys.executable, str(REPO_ROOT / 'proxy.py'), *args]
 
 
+def enable_utf8_stdio() -> None:
+    """UTF-8 в консоли: на Windows cp1252 роняет print с русским текстом."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding='utf-8', errors='replace')
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 def _ensure_standard_streams() -> None:
     """В сборке без консоли sys.stdout/stderr бывают None — logging падает."""
     if sys.stdout is None:
