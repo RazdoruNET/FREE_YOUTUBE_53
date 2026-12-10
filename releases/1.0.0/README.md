@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | `free-youtube-53-1.0.0.dmg` | macOS | открыть образ, перетащить «FREE YOUTUBE» в «Программы», запустить |
 | `free-youtube-53-1.0.0-linux.tar.gz` | Linux x86_64 | `tar -xzf …`, затем `./free-youtube-53` |
-| `free-youtube-53-1.0.0-windows.zip` | Windows x86_64 | распаковать и запустить `FreeYouTube53.exe` |
+| `free-youtube-53-1.0.0-windows.zip` | Windows x86_64 | собирается на Windows или в CI, см. ниже |
 
 После первого запуска приложение само прописывает native messaging host для
 Chrome, Chromium, Яндекс Браузера, Edge и Firefox — расширение сразу может
