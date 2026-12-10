@@ -134,8 +134,13 @@
     var domains = state.enabled ? FYT_SETTINGS.collectDomains(state) : [];
 
     if (IS_FIREFOX) {
-      applyFirefox(state);
-      if (force) log('proxy.onRequest обновлён, доменов:', domains.length);
+      try {
+        applyFirefox(state);
+        if (force) log('proxy.onRequest обновлён, доменов:', domains.length);
+      } catch (e) {
+        log('не удалось применить proxy.onRequest:', e && e.message);
+        setBadge(false);
+      }
       return Promise.resolve();
     }
 
