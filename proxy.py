@@ -28,7 +28,11 @@ logging.basicConfig(
 )
 log = logging.getLogger('yt-proxy')
 
-CERTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'certs')
+# Каталог сертификатов можно вынести наружу: приложению в трее нужен
+# записываемый путь, потому что код внутри .app-бандла менять нельзя.
+CERTS_DIR = os.environ.get('YT_PROXY_CERTS_DIR') or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), 'certs'
+)
 # Адрес и порты можно переопределить: на VPS релей должен слушать 0.0.0.0.
 LISTEN_HOST = os.environ.get('YT_PROXY_LISTEN_HOST', '127.0.0.1')
 PROXY_PORT = int(os.environ.get('YT_PROXY_PORT', '8443'))        # Порт для настроек браузера/curl
@@ -1835,33 +1839,38 @@ def cli_check_certs() -> int:
     return 0
 
 
-if __name__ == '__main__':
-    args = sys.argv[1:]
+def cli(argv=None) -> int:
+    """Точка входа CLI. Возвращает код выхода; используется и приложением в трее."""
+    args = list(sys.argv[1:] if argv is None else argv)
     if '--check-certs' in args:
-        sys.exit(cli_check_certs())
+        return cli_check_certs()
     if '--check-telegram' in args:
-        sys.exit(cli_check_telegram())
+        return cli_check_telegram()
     if '--check-instagram' in args:
-        sys.exit(cli_check_social('instagram'))
+        return cli_check_social('instagram')
     if '--check-facebook' in args:
-        sys.exit(cli_check_social('facebook'))
+        return cli_check_social('facebook')
     if '--check-tiktok' in args:
-        sys.exit(cli_check_social('tiktok'))
+        return cli_check_social('tiktok')
     if '--check-gemini' in args:
-        sys.exit(cli_check_gemini())
+        return cli_check_gemini()
     if '--scan-telegram' in args:
-        sys.exit(cli_scan_telegram())
+        return cli_scan_telegram()
     if '--regen-certs' in args:
         try:
             ensure_certs(force=True)
         except CertError as exc:
             log.critical(f"❌ {exc}")
-            sys.exit(1)
-        sys.exit(0)
+            return 1
+        return 0
 
     try:
         exit_code = asyncio.run(main())
     except KeyboardInterrupt:
         log.info("Прокси остановлен.")
         exit_code = 0
-    sys.exit(exit_code or 0)
+    return exit_code or 0
+
+
+if __name__ == '__main__':
+    sys.exit(cli())
