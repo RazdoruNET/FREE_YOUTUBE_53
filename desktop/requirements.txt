@@ -1,0 +1,6 @@
+# Зависимости настольного приложения (не нужны для proxy.py и расширения).
+pystray>=0.19.5
+pillow>=10
+pyinstaller>=6.3
+pyobjc-framework-Cocoa>=10 ; sys_platform == "darwin"
+python-xlib>=0.33 ; sys_platform == "linux"

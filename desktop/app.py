@@ -127,6 +127,10 @@ def ca_trusted() -> bool:
 
 def install_ca(path: Path) -> str:
     """Импортирует сертификат в системное хранилище. Возвращает 'installed'/'already'."""
+    if sys.platform != 'darwin':
+        raise RuntimeError(
+            'автоматическая установка сертификата есть только в macOS. '
+            'Импортируйте {} вручную — инструкция в README.'.format(path))
     if ca_trusted():
         return 'already'
     command = ' '.join(shlex.quote(part) for part in [
@@ -147,7 +151,11 @@ def install_ca(path: Path) -> str:
 
 def open_path(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(['/usr/bin/open', str(path)], check=False, timeout=30)
+    if os.name == 'nt':
+        os.startfile(str(path))
+        return
+    command = ['/usr/bin/open', str(path)] if sys.platform == 'darwin' else ['xdg-open', str(path)]
+    subprocess.run(command, check=False, timeout=30)
 
 
 # --------------------------------------------------------------------------- #
@@ -157,7 +165,14 @@ def open_path(path: Path) -> None:
 class TrayApp:
     def __init__(self):
         self.runner = backend.ProxyRunner()
-        self.sysproxy = systemproxy.create()
+        # На Windows и Linux системного бэкенда пока нет, но приложение всё равно
+        # полезно: оно запускает прокси и регистрирует native messaging host,
+        # а маршрутизацию в браузере задаёт расширение.
+        try:
+            self.sysproxy = systemproxy.create()
+        except systemproxy.SystemProxyError as exc:
+            log.warning('системный прокси недоступен: %s', exc)
+            self.sysproxy = None
         self.status = STATUS_OFF
         self.snapshot = None          # настройки системы до включения
         self.owns_system_proxy = False  # включили прокси именно мы
@@ -181,37 +196,52 @@ class TrayApp:
             'free-youtube', icons.tray_image(False), backend.DISPLAY_NAME,
             menu=self._menu(), **options)
         self.dispatcher.prepare()
+        # Регистрация хоста для расширения: тихо, в фоне, каждый запуск —
+        # так переезд приложения в другой каталог сам себя чинит.
+        threading.Thread(target=self._register_browsers, kwargs={'silent': True},
+                         daemon=True, name='native-register').start()
         self.icon.run(setup=self._setup)
 
     def _setup(self, icon) -> None:
-        try:
-            if self.sysproxy.is_enabled(*self.runner.endpoint):
-                self.status = STATUS_ON
-                log.info('системный прокси уже включён до запуска приложения')
-        except systemproxy.SystemProxyError:
-            log.exception('не удалось прочитать настройки прокси')
+        if self.sysproxy is not None:
+            try:
+                if self.sysproxy.is_enabled(*self.runner.endpoint):
+                    self.status = STATUS_ON
+                    log.info('системный прокси уже включён до запуска приложения')
+            except systemproxy.SystemProxyError:
+                log.exception('не удалось прочитать настройки прокси')
+        elif self.runner.port_open():
+            self.status = STATUS_ON
+            log.info('прокси уже слушает %s:%s', *self.runner.endpoint)
         self.dispatcher.submit(self._show)
 
     # -- интерфейс ---------------------------------------------------------- #
 
     def _menu(self) -> Menu:
-        return Menu(
-            MenuItem(self._status_text, None, enabled=False,
-                     default=False),
-            MenuItem(self._toggle_text, self.toggle,
-                     default=True,
+        items = [
+            MenuItem(self._status_text, None, enabled=False, default=False),
+            MenuItem(self._toggle_text, self.toggle, default=True,
                      enabled=lambda item: self.status != STATUS_BUSY),
             Menu.SEPARATOR,
             MenuItem('Открыть журнал', self.open_log),
             MenuItem('Проверить сертификаты', self.check_certs),
-            MenuItem('Установить корневой сертификат…', self.install_certificate),
+        ]
+        if sys.platform == 'darwin':
+            items.append(MenuItem('Установить корневой сертификат…', self.install_certificate))
+        items += [
             MenuItem('Открыть папку сертификатов', self.open_certs_dir),
             Menu.SEPARATOR,
-            MenuItem('Запускать при входе', self.toggle_autostart,
-                     checked=lambda item: autostart_enabled()),
-            Menu.SEPARATOR,
-            MenuItem('Выход', self.quit),
-        )
+            MenuItem('Подключить расширения браузеров', self.register_browsers),
+        ]
+        if sys.platform == 'darwin':
+            # Автозапуск реализован через launchd.
+            items += [
+                Menu.SEPARATOR,
+                MenuItem('Запускать при входе', self.toggle_autostart,
+                         checked=lambda item: autostart_enabled()),
+            ]
+        items += [Menu.SEPARATOR, MenuItem('Выход', self.quit)]
+        return Menu(*items)
 
     def _status_text(self, item=None) -> str:
         if self.status == STATUS_BUSY:
@@ -280,25 +310,27 @@ class TrayApp:
         self.started_proxy = result == 'started'
         log.info('прокси готов (%s) на %s:%s', result, host, port)
 
-        snapshot = self.sysproxy.capture()
-        try:
-            self.sysproxy.enable(host, port)
-        except Exception:
-            self.sysproxy.restore(snapshot)
-            raise
-        self.snapshot = snapshot
-        self.owns_system_proxy = True
+        if self.sysproxy is not None:
+            snapshot = self.sysproxy.capture()
+            try:
+                self.sysproxy.enable(host, port)
+            except Exception:
+                self.sysproxy.restore(snapshot)
+                raise
+            self.snapshot = snapshot
+            self.owns_system_proxy = True
+            log.info('системный прокси включён через %s', self.sysproxy.name)
 
         with self._lock:
             self.status = STATUS_ON
-        log.info('системный прокси включён через %s', self.sysproxy.name)
         notify('YouTube, Telegram и соцсети идут через {}:{}'.format(host, port),
                'Прокси включён')
 
     def _turn_off(self) -> None:
         host, port = self.runner.endpoint
-        snapshot = self.snapshot if self.owns_system_proxy else None
-        self.sysproxy.disable(host, port, snapshot)
+        if self.sysproxy is not None:
+            snapshot = self.snapshot if self.owns_system_proxy else None
+            self.sysproxy.disable(host, port, snapshot)
         self.snapshot = None
         self.owns_system_proxy = False
 
@@ -308,18 +340,17 @@ class TrayApp:
 
         with self._lock:
             self.status = STATUS_OFF
-        log.info('системный прокси выключен')
+        log.info('прокси выключен')
         notify('Системные настройки прокси возвращены как были', 'Прокси выключен')
 
     def shutdown(self) -> None:
         """Возвращает сеть в исходное состояние — вызывается при выходе."""
-        if not self.owns_system_proxy:
-            return
-        try:
-            self.sysproxy.disable(*self.runner.endpoint, self.snapshot)
-            log.info('при выходе настройки прокси восстановлены')
-        except Exception:
-            log.exception('не удалось восстановить настройки прокси при выходе')
+        if self.sysproxy is not None and self.owns_system_proxy:
+            try:
+                self.sysproxy.disable(*self.runner.endpoint, self.snapshot)
+                log.info('при выходе настройки прокси восстановлены')
+            except Exception:
+                log.exception('не удалось восстановить настройки прокси при выходе')
         self.snapshot = None
         self.owns_system_proxy = False
         if self.started_proxy:
@@ -333,6 +364,25 @@ class TrayApp:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch(exist_ok=True)
         open_path(path)
+
+    def register_browsers(self, icon=None, item=None) -> None:
+        threading.Thread(target=self._register_browsers, kwargs={'silent': False},
+                         daemon=True, name='native-register').start()
+
+    def _register_browsers(self, silent: bool) -> None:
+        try:
+            from . import native_messaging
+            written = native_messaging.install(quiet=True)
+        except Exception as exc:
+            log.exception('не удалось зарегистрировать native messaging host')
+            if not silent:
+                notify(str(exc), 'Браузеры не подключены')
+            return
+        log.info('native messaging: записано манифестов %d', len(written))
+        if not silent:
+            labels = ', '.join(label for label, _ in written) or 'ни одного'
+            notify('Перезапустите браузер. Подключено: ' + labels,
+                   'Браузеры подключены')
 
     def open_certs_dir(self, icon=None, item=None) -> None:
         backend.certs_dir().mkdir(parents=True, exist_ok=True)

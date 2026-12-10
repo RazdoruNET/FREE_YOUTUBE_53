@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
@@ -30,25 +31,83 @@ class FakeProc:
 
 
 class ExtensionIdTest(unittest.TestCase):
+    def test_embedded_key_matches_extension_file(self):
+        # Ключ вшит в код для бандла, где файла репозитория нет: он должен
+        # совпадать с тем, из которого собирается manifest.json расширения.
+        key_file = native_messaging.KEY_FILE
+        if key_file.exists():
+            self.assertEqual(key_file.read_text(encoding='utf-8').strip(),
+                             native_messaging.EXTENSION_PUBLIC_KEY)
+
     def test_id_is_sha256_prefix_mapped_to_letters(self):
-        key = native_messaging.extension_key()
-        digest = hashlib.sha256(native_messaging.base64.b64decode(key)).hexdigest()[:32]
+        digest = hashlib.sha256(
+            base64.b64decode(native_messaging.EXTENSION_PUBLIC_KEY)).hexdigest()[:32]
         expected = ''.join(chr(ord('a') + int(char, 16)) for char in digest)
         self.assertEqual(native_messaging.extension_id(), expected)
         self.assertRegex(expected, r'^[a-p]{32}$')
 
+    def test_extra_ids_extend_allowed_origins(self):
+        with mock.patch.dict('os.environ', {'FYT_EXTENSION_ID': 'aaa, bbb'}):
+            origins = native_messaging.chromium_origins()
+        self.assertEqual(origins[0],
+                         'chrome-extension://{}/'.format(native_messaging.extension_id()))
+        self.assertIn('chrome-extension://aaa/', origins)
+        self.assertIn('chrome-extension://bbb/', origins)
+
     def test_manifests_differ_for_chromium_and_firefox(self):
-        launcher = Path('/tmp/native-host.sh')
-        chromium = native_messaging.manifest('chromium', launcher, 'abc')
-        firefox = native_messaging.manifest('firefox', launcher, 'abc')
+        origins = ['chrome-extension://abc/']
+        chromium = native_messaging.manifest('chromium', '/opt/app', origins)
+        firefox = native_messaging.manifest('firefox', '/opt/app', origins)
 
         self.assertEqual(chromium['name'], native_messaging.HOST_NAME)
         self.assertEqual(chromium['type'], 'stdio')
-        self.assertEqual(chromium['allowed_origins'], ['chrome-extension://abc/'])
+        self.assertEqual(chromium['path'], '/opt/app')
+        self.assertEqual(chromium['allowed_origins'], origins)
         self.assertNotIn('allowed_extensions', chromium)
 
         self.assertEqual(firefox['allowed_extensions'], [native_messaging.GECKO_ID])
         self.assertNotIn('allowed_origins', firefox)
+
+
+class InstallTest(unittest.TestCase):
+    def test_install_writes_manifest_pointing_at_host(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(native_messaging.backend, 'app_data_dir', return_value=Path(tmp)), \
+             mock.patch.object(native_messaging, 'host_executable', return_value='/opt/FREE YOUTUBE'), \
+             mock.patch.object(native_messaging, 'browser_targets', return_value=[
+                 ('Chrome', 'chromium', Path(tmp) / 'chrome'),
+                 ('Firefox', 'firefox', Path(tmp) / 'firefox'),
+             ]):
+            written = native_messaging.install(quiet=True)
+            chrome = json.loads((Path(tmp) / 'chrome' / '{}.json'.format(
+                native_messaging.HOST_NAME)).read_text(encoding='utf-8'))
+            firefox = json.loads((Path(tmp) / 'firefox' / '{}.json'.format(
+                native_messaging.HOST_NAME)).read_text(encoding='utf-8'))
+
+        self.assertEqual([label for label, _ in written], ['Chrome', 'Firefox'])
+        self.assertEqual(chrome['path'], '/opt/FREE YOUTUBE')
+        self.assertEqual(chrome['allowed_origins'],
+                         ['chrome-extension://{}/'.format(native_messaging.extension_id())])
+        self.assertEqual(firefox['allowed_extensions'], [native_messaging.GECKO_ID])
+
+    def test_install_with_unknown_filter_fails(self):
+        with self.assertRaises(native_messaging.InstallError):
+            native_messaging.install(only='opera', quiet=True)
+
+
+class NativeInvocationTest(unittest.TestCase):
+    def test_chrome_origin_is_recognised(self):
+        self.assertTrue(native_messaging.is_native_invocation(
+            ['chrome-extension://gjbgkpglnfdpflfchanmdfnlenfjfngh/', '--parent-window=0']))
+
+    def test_firefox_arguments_are_recognised(self):
+        self.assertTrue(native_messaging.is_native_invocation([
+            '/home/u/.mozilla/native-messaging-hosts/com.razdor.free_youtube_53.json',
+            'free-youtube-53@razdorunet']))
+
+    def test_plain_launch_is_not_native(self):
+        self.assertFalse(native_messaging.is_native_invocation([]))
+        self.assertFalse(native_messaging.is_native_invocation(['--debug']))
 
 
 class LauncherTest(unittest.TestCase):
@@ -56,20 +115,22 @@ class LauncherTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(native_messaging.backend, 'app_data_dir',
                                    return_value=Path(tmp)), \
-                 mock.patch.object(native_messaging, 'HOST_SCRIPT', Path(native_messaging.__file__)), \
-                 mock.patch.object(native_messaging, 'python_executable', return_value='/usr/bin/python3'):
+                 mock.patch.object(native_messaging, 'python_executable',
+                                   return_value='/usr/bin/python3'):
                 path = native_messaging.write_launcher()
                 text = path.read_text(encoding='utf-8')
 
         self.assertTrue(text.startswith('#!/bin/sh\n'))
-        self.assertIn('cd {}'.format(native_messaging.shlex.quote(str(native_messaging.REPO_ROOT))), text)
+        self.assertIn('cd {}'.format(
+            native_messaging.shlex.quote(str(native_messaging.backend.REPO_ROOT))), text)
         self.assertIn('/usr/bin/python3 -m desktop.native_host', text)
 
     def test_generated_launcher_speaks_native_protocol(self):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(native_messaging.backend, 'app_data_dir',
                                    return_value=Path(tmp)), \
-                 mock.patch.object(native_messaging, 'python_executable', return_value=sys.executable):
+                 mock.patch.object(native_messaging, 'python_executable',
+                                   return_value=sys.executable):
                 launcher = native_messaging.write_launcher()
 
             payload = json.dumps({'cmd': 'status'}).encode('utf-8')
@@ -182,6 +243,31 @@ class ControllerTest(unittest.TestCase):
         self.assertFalse(result['stopped'])
         self.assertTrue(result['running'])
         self.assertTrue(result['external'])
+
+
+class SpawnTest(unittest.TestCase):
+    def test_spawn_creates_missing_working_directory(self):
+        # В свежем бандле каталога приложения ещё нет: Popen с таким cwd падает.
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / 'Application Support' / 'FREE_YOUTUBE_53'
+            captured = {}
+
+            def fake_popen(command, **kwargs):
+                captured.update(kwargs)
+                return FakeProc(pid=1)
+
+            with mock.patch.object(native_host.backend, 'FROZEN', True), \
+                 mock.patch.object(native_host.backend, 'app_data_dir', return_value=missing), \
+                 mock.patch.object(native_host.backend, 'log_file',
+                                   return_value=Path(tmp) / 'logs' / 'proxy.log'), \
+                 mock.patch.object(native_host.backend, 'proxy_env', return_value={}), \
+                 mock.patch.object(native_host.backend, 'worker_command', return_value=['app']), \
+                 mock.patch.object(native_host.subprocess, 'Popen', side_effect=fake_popen), \
+                 mock.patch.object(native_host, 'log'):
+                native_host.ProxyController(state_dir=Path(tmp))._spawn_proxy('127.0.0.1', 8443)
+
+            self.assertTrue(missing.is_dir())
+            self.assertEqual(captured['cwd'], str(missing))
 
 
 class ProtocolTest(unittest.TestCase):

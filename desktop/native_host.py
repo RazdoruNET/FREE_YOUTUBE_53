@@ -253,7 +253,7 @@ class ProxyController:
         handle = open(log_file, 'ab', buffering=0)
         handle.write('\n===== {} запуск прокси из расширения =====\n'.format(
             time.strftime('%Y-%m-%d %H:%M:%S')).encode())
-        cwd = backend.REPO_ROOT if not backend.FROZEN else backend.app_data_dir()
+        cwd = backend.work_dir()
         try:
             proc = subprocess.Popen(
                 backend.worker_command(),
@@ -287,8 +287,23 @@ class ProxyController:
 # Протокол native messaging
 # --------------------------------------------------------------------------- #
 
+def _stdin_binary():
+    """Поток ввода, даже если интерфейс собран без консоли (sys.stdin = None)."""
+    stream = sys.stdin
+    if stream is not None and hasattr(stream, 'buffer'):
+        return stream.buffer
+    return os.fdopen(0, 'rb', buffering=0)
+
+
+def _stdout_binary():
+    stream = sys.stdout
+    if stream is not None and hasattr(stream, 'buffer'):
+        return stream.buffer
+    return os.fdopen(1, 'wb', buffering=0)
+
+
 def read_message(stream=None) -> dict | None:
-    stream = stream if stream is not None else sys.stdin.buffer
+    stream = stream if stream is not None else _stdin_binary()
     header = stream.read(4)
     if len(header) < 4:
         return None
@@ -302,7 +317,7 @@ def read_message(stream=None) -> dict | None:
 
 
 def write_message(message: dict, stream=None) -> None:
-    stream = stream if stream is not None else sys.stdout.buffer
+    stream = stream if stream is not None else _stdout_binary()
     data = json.dumps(message, ensure_ascii=False).encode('utf-8')
     stream.write(struct.pack('<I', len(data)))
     stream.write(data)
@@ -331,7 +346,7 @@ def handle_message(message: dict, controller: ProxyController) -> dict:
         return {'ok': False, 'error': str(exc)}
 
 
-def main() -> int:
+def main(argv=None) -> int:
     controller = ProxyController()
     log('хост запущен, браузер: {}'.format(os.environ.get('FYT_BROWSER', 'неизвестно')))
     while True:

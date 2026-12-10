@@ -29,35 +29,46 @@ npm run build      # node build.mjs
 ## Автозапуск прокси
 
 Переключатель в попапе не только ставит настройки прокси в браузере, но и поднимает
-сам `proxy.py`; при выключении процесс останавливается. Расширению браузер не даёт
+сам `proxy.py`; при выключении процесс останавливается. Браузер не даёт расширению
 запускать процессы, поэтому используется native messaging: расширение отправляет
-`start`/`stop` хосту `desktop/native_host.py`. Хост нужно зарегистрировать один раз
-(из корня репозитория):
+`start`/`stop` приложению Free YouTube 53 (`desktop/`), которое держит и прокси, и
+хост протокола.
+
+Отдельно ставить ничего не нужно: приложение регистрирует хост само при каждом
+запуске. Соберите и запустите его один раз:
 
 ```bash
-python3 -m desktop.native_messaging install
-python3 -m desktop.native_messaging status     # проверить
-python3 -m desktop.native_messaging uninstall  # убрать
+pip install -r desktop/requirements.txt   # из корня репозитория
+python3 desktop/build_app.py              # desktop/build/dist/
 ```
 
-Установщик создаёт лаунчер в каталоге приложения (`~/Library/Application Support/FREE_YOUTUBE_53`
-на macOS) и манифесты для Chrome, Chromium, Яндекс Браузера, Edge и Firefox. После
-установки перезапустите браузер. `--only chrome,firefox` ограничивает список браузеров.
+Дальше — обычный запуск приложения: `FREE YOUTUBE.app` (macOS), `FreeYouTube53.exe`
+(Windows) или `free-youtube-53` (Linux). В меню значка есть пункт «Подключить
+расширения браузеров» — он делает то же самое вручную.
+
+Для запуска из репозитория без сборки (только разработка) есть CLI:
+
+```bash
+python3 -m desktop.native_messaging install    # или --only chrome,firefox
+python3 -m desktop.native_messaging status
+python3 -m desktop.native_messaging uninstall
+```
 
 Как это работает:
 
-* хост запускает прокси отдельным процессом и запоминает pid в `proxy.pid.json`;
+* приложение запускает прокси отдельным процессом и запоминает pid в `proxy.pid.json`;
   следующая команда `stop` гасит именно этот процесс;
 * если порт уже слушает чужой процесс (трей или `python3 proxy.py` из терминала),
-  хост ничего не запускает и не останавливает — в попапе будет «Прокси запущен
+  ничего не запускается и не останавливается — в попапе будет «Прокси запущен
   другим процессом»;
-* журнал хоста — `~/Library/Logs/FREE_YOUTUBE_53/native-host.log`, прокси — `proxy.log`
-  в том же каталоге;
+* журналы — `proxy.log` и `native-host.log` в каталоге приложения
+  (`~/Library/Logs/FREE_YOUTUBE_53` на macOS);
 * ID Chromium-расширения фиксируется публичным ключом `extension-key.b64`, поэтому не
-  зависит от пути, куда распакована сборка. Для версии из Chrome Web Store передайте
-  ID магазина: `python3 -m desktop.native_messaging install --extension-id <id>`;
-* на Windows автозапуск пока не поддерживается: native messaging там требует
-  `.exe`-лаунчер. Запускайте прокси из трея или вручную.
+  зависит от пути распаковки. Он же вшит в приложение. Для версии из Chrome Web Store
+  добавьте её ID: `FYT_EXTENSION_ID=<id> python3 -m desktop.native_messaging install`;
+* на Windows приложение пишет ключи в `HKCU\Software\...\NativeMessagingHosts`, на
+  Linux — манифесты в `~/.config/<браузер>/NativeMessagingHosts`, на macOS — в
+  `~/Library/Application Support/<браузер>/NativeMessagingHosts`.
 
 ## Установка
 
@@ -124,8 +135,8 @@ Instagram, Facebook и TikTok идут обычным туннелем (TLS не
 ## Проверка
 
 ```bash
-npm test           # node --test: PAC, списки доменов, логика фона
-python3 -m unittest desktop.test_native_host   # из корня: native host и установщик
+npm test                                   # node --test: PAC, списки доменов, фон
+python3 -m unittest desktop.test_native_host desktop.test_entry   # native host, установщик, точка входа
 ```
 
 Проверено вживую: Chrome/Chromium (PAC применяется, `youtube.com` уходит в

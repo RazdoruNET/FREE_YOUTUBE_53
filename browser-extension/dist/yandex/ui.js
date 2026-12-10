@@ -49,7 +49,7 @@
     if (state === 'starting') return 'Включаю прокси…';
     if (state === 'stopping') return 'Останавливаю прокси…';
     if (state === 'unavailable') {
-      return 'Автозапуск недоступен: установите native host (см. README)';
+      return 'Прокси не запущен: откройте приложение Free YouTube 53';
     }
     if (state === 'error') {
       return 'Прокси не запустился' + (proxy.detail ? ': ' + proxy.detail : '');

@@ -67,7 +67,7 @@
     return new Promise(function (resolve) {
       var settled = false;
       var timer = setTimeout(function () {
-        finish({ ok: false, error: 'native host не ответил за ' + Math.round(timeoutMs / 1000) + ' с' });
+        finish({ ok: false, error: 'приложение Free YouTube 53 не ответило за ' + Math.round(timeoutMs / 1000) + ' с' });
       }, timeoutMs);
 
       function finish(result) {
@@ -88,7 +88,7 @@
           finish({ ok: false, unavailable: true, error: error.message || String(error) });
           return;
         }
-        finish(response || { ok: false, error: 'пустой ответ native host' });
+        finish(response || { ok: false, error: 'пустой ответ приложения' });
       }
 
       try {
@@ -115,7 +115,7 @@
 
   function connectError(result) {
     if (result && result.unavailable) {
-      setService('unavailable', result.error || 'native host не установлен');
+      setService('unavailable', result.error || 'приложение Free YouTube 53 не запущено');
     } else {
       setService('error', (result && result.error) || 'неизвестная ошибка');
     }

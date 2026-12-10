@@ -60,6 +60,13 @@ def state_file() -> Path:
     return app_data_dir() / 'state.json'
 
 
+def work_dir() -> Path:
+    """Рабочий каталог процесса прокси; в бандле его может ещё не быть."""
+    path = app_data_dir() if FROZEN else REPO_ROOT
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def proxy_env(host: str = None, port: int = None) -> dict:
     env = os.environ.copy()
     env['YT_PROXY_CERTS_DIR'] = str(certs_dir())
@@ -78,8 +85,17 @@ def worker_command(*args: str) -> list:
     return [sys.executable, str(REPO_ROOT / 'proxy.py'), *args]
 
 
+def _ensure_standard_streams() -> None:
+    """В сборке без консоли sys.stdout/stderr бывают None — logging падает."""
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, 'w', encoding='utf-8')
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, 'w', encoding='utf-8')
+
+
 def run_proxy_worker(args=None) -> int:
     """Режим воркера: выполняет CLI прокси внутри процесса приложения."""
+    _ensure_standard_streams()
     argv = list(sys.argv[1:] if args is None else args)
     os.environ['YT_PROXY_CERTS_DIR'] = str(certs_dir())
     if not FROZEN and str(REPO_ROOT) not in sys.path:
@@ -133,7 +149,7 @@ class ProxyRunner:
             stdout=self._log_handle,
             stderr=self._log_handle,
             env=proxy_env(self.host, self.port),
-            cwd=str(REPO_ROOT if not FROZEN else app_data_dir()),
+            cwd=str(work_dir()),
             start_new_session=True,
         )
 
@@ -178,7 +194,7 @@ class ProxyRunner:
             capture_output=True,
             text=True,
             env=proxy_env(),  # CLI проверок не слушает порт
-            cwd=str(REPO_ROOT if not FROZEN else app_data_dir()),
+            cwd=str(work_dir()),
             timeout=timeout,
         )
 

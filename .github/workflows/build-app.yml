@@ -1,0 +1,42 @@
+name: build-app
+
+# Приложение собирается на каждой ОС отдельно: PyInstaller не кросс-компилирует.
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            artifact: macOS
+          - os: windows-latest
+            artifact: Windows
+          - os: ubuntu-latest
+            artifact: Linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Зависимости
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r desktop/requirements.txt
+      - name: Сборка
+        run: python desktop/build_app.py
+      - name: Тесты
+        run: python -m unittest desktop.test_native_host desktop.test_entry
+      - uses: actions/upload-artifact@v4
+        with:
+          name: free-youtube-53-${{ matrix.artifact }}
+          path: |
+            desktop/build/dist/*.dmg
+            desktop/build/dist/*.zip
+            desktop/build/dist/*.tar.gz
+          if-no-files-found: error
