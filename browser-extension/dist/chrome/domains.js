@@ -109,9 +109,25 @@
     return out;
   }
 
+  /** Гость принадлежит домену из списка: сам домен или его поддомен. */
+  function matchesHost(host, domain) {
+    var name = String(host || '').toLowerCase().replace(/\.$/, '');
+    var base = String(domain || '').toLowerCase();
+    return name === base || name.slice(-base.length - 1) === '.' + base;
+  }
+
+  function matchesAny(host, domains) {
+    for (var i = 0; i < domains.length; i++) {
+      if (matchesHost(host, domains[i])) return true;
+    }
+    return false;
+  }
+
   var api = {
     GROUPS: GROUPS,
     normalizeDomainList: normalizeDomainList,
+    matchesHost: matchesHost,
+    matchesAny: matchesAny,
     groupById: function (id) {
       for (var i = 0; i < GROUPS.length; i++) {
         if (GROUPS[i].id === id) return GROUPS[i];

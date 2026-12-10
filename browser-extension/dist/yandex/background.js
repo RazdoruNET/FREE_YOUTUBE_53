@@ -55,13 +55,6 @@
   }
 
   function applyPac(pacData) {
-    if (IS_FIREFOX) {
-      return Promise.resolve(
-        api.proxy.settings.set({
-          value: { proxyType: 'pacScript', pacScript: { data: pacData } }
-        })
-      );
-    }
     return Promise.resolve(
       api.proxy.settings.set({
         value: { mode: 'pac_script', pacScript: { data: pacData } }
@@ -70,8 +63,57 @@
   }
 
   function clearPac() {
-    var value = IS_FIREFOX ? { proxyType: 'none' } : { mode: 'system' };
-    return Promise.resolve(api.proxy.settings.set({ value: value }));
+    return Promise.resolve(api.proxy.settings.set({ value: { mode: 'system' } }));
+  }
+
+  var proxyListener = null;
+
+  function removeFirefoxListener() {
+    if (!proxyListener) return;
+    try {
+      api.proxy.onRequest.removeListener(proxyListener);
+    } catch (e) {
+      log('не удалось снять proxy.onRequest:', e && e.message);
+    }
+    proxyListener = null;
+  }
+
+  /**
+   * Firefox: proxy.settings требует доступа к приватным окнам, которого у обычной
+   * установки нет, поэтому маршрутизируем через proxy.onRequest. Фильтр события
+   * строится по тем же доменам, что и PAC в Chromium.
+   */
+  function applyFirefox(state) {
+    removeFirefoxListener();
+    if (!state.enabled) return;
+
+    var domains = FYT_SETTINGS.collectDomains(state);
+    if (!domains.length) return;
+
+    var exclude = FYT_DOMAINS.normalizeDomainList(state.excludeDomains);
+    var host = state.proxyHost;
+    var port = state.proxyPort;
+
+    proxyListener = function (request) {
+      var target;
+      try {
+        target = new URL(request.url);
+      } catch (e) {
+        return null;
+      }
+      if (target.protocol !== 'https:' && target.protocol !== 'wss:') return null;
+      var name = target.hostname;
+      if (FYT_DOMAINS.matchesAny(name, exclude)) return null;
+      if (!FYT_DOMAINS.matchesAny(name, domains)) return null;
+      return { type: 'http', host: host, port: port, proxyDNS: false };
+    };
+
+    var urls = [];
+    domains.forEach(function (domain) {
+      urls.push('*://' + domain + '/*', '*://*.' + domain + '/*');
+    });
+
+    api.proxy.onRequest.addListener(proxyListener, { urls: urls });
   }
 
   /**
@@ -79,18 +121,6 @@
    */
   function apply(next, force) {
     state = next;
-    var pac = '';
-    var domains = [];
-
-    if (state.enabled) {
-      domains = FYT_SETTINGS.collectDomains(state);
-      pac = FYT_PAC.buildPacScript({
-        host: state.proxyHost,
-        port: state.proxyPort,
-        domains: domains,
-        exclude: FYT_DOMAINS.normalizeDomainList(state.excludeDomains)
-      });
-    }
 
     authCache = {
       host: String(state.proxyHost || '').toLowerCase(),
@@ -100,6 +130,24 @@
     };
 
     setBadge(state.enabled);
+
+    var domains = state.enabled ? FYT_SETTINGS.collectDomains(state) : [];
+
+    if (IS_FIREFOX) {
+      applyFirefox(state);
+      if (force) log('proxy.onRequest обновлён, доменов:', domains.length);
+      return Promise.resolve();
+    }
+
+    var pac = '';
+    if (state.enabled) {
+      pac = FYT_PAC.buildPacScript({
+        host: state.proxyHost,
+        port: state.proxyPort,
+        domains: domains,
+        exclude: FYT_DOMAINS.normalizeDomainList(state.excludeDomains)
+      });
+    }
 
     var job = state.enabled ? applyPac(pac) : clearPac();
     return job

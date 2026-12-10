@@ -66,6 +66,9 @@ const TARGETS = [
       manifest_version: 3,
       ...baseManifest(),
       permissions: ['proxy', 'storage'],
+      // proxy.onRequest требует host permissions на те URL, которые фильтруем:
+      // без <all_urls> свои домены из настроек работать не будут.
+      host_permissions: ['<all_urls>'],
       browser_specific_settings: {
         gecko: {
           id: 'free-youtube-53@razdorunet',

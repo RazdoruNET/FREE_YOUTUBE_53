@@ -16,6 +16,7 @@ function makeChrome() {
   const listeners = { changed: [], installed: [], startup: [], message: [], auth: [] };
   const store = {};
   const proxySets = [];
+  const proxyListeners = [];
   const badge = { text: '', title: '' };
 
   const chrome = {
@@ -40,6 +41,15 @@ function makeChrome() {
           proxySets.push(value);
           return Promise.resolve();
         }
+      },
+      onRequest: {
+        addListener: (listener, filter) => {
+          proxyListeners.push({ listener, filter });
+        },
+        removeListener: (listener) => {
+          const index = proxyListeners.findIndex((item) => item.listener === listener);
+          if (index !== -1) proxyListeners.splice(index, 1);
+        }
       }
     },
     action: {
@@ -57,12 +67,12 @@ function makeChrome() {
     }
   };
 
-  return { chrome, listeners, store, proxySets, badge };
+  return { chrome, listeners, store, proxySets, proxyListeners, badge };
 }
 
 function loadBackground(platform = 'chromium') {
   const fake = makeChrome();
-  const sandbox = { chrome: fake.chrome, console: { log() {}, warn() {}, error() {} } };
+  const sandbox = { chrome: fake.chrome, console: { log() {}, warn() {}, error() {} }, URL };
   vm.createContext(sandbox);
   sandbox.self = sandbox;
   sandbox.FYT_PLATFORM = platform;
@@ -151,18 +161,31 @@ test('сообщение fyt:get отдаёт текущее состояние'
   assert.ok(response.domains.length > 10);
 });
 
-test('Firefox-сборка ставит PAC через proxyType и снимает через none', async () => {
+test('Firefox-сборка маршрутизирует через proxy.onRequest', async () => {
   const fake = loadBackground('firefox');
   await flush();
 
-  assert.strictEqual(fake.proxySets[0].value.proxyType, 'pacScript');
-  assert.match(pacOf(fake.proxySets[0]), /PROXY 127\.0\.0\.1:8443/);
+  assert.strictEqual(fake.proxySets.length, 0, 'proxy.settings в Firefox не используется');
+  assert.strictEqual(fake.proxyListeners.length, 1);
+  const { listener, filter } = fake.proxyListeners[0];
+  assert.ok(filter.urls.includes('*://youtube.com/*'));
+  assert.ok(filter.urls.includes('*://*.youtube.com/*'));
+
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(listener({ url: 'https://www.youtube.com/watch?v=1' }))), {
+    type: 'http',
+    host: '127.0.0.1',
+    port: 8443,
+    proxyDNS: false
+  });
+  assert.strictEqual(listener({ url: 'https://example.org/' }), null);
+  assert.strictEqual(listener({ url: 'https://accounts.google.com/o/oauth2' }), null);
+  assert.strictEqual(listener({ url: 'http://youtube.com/' }), null);
 
   fake.listeners.changed.forEach((fn) =>
     fn({ settings: { oldValue: undefined, newValue: { enabled: false } } }, 'sync')
   );
   await flush();
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(fake.proxySets.at(-1).value)), { proxyType: 'none' });
+  assert.strictEqual(fake.proxyListeners.length, 0, 'выключение снимает слушатель');
   assert.strictEqual(fake.listeners.auth.length, 0, 'в Firefox слушатель авторизации не нужен');
 });
 

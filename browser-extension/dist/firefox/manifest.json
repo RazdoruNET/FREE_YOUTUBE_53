@@ -27,6 +27,9 @@
     "proxy",
     "storage"
   ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
   "browser_specific_settings": {
     "gecko": {
       "id": "free-youtube-53@razdorunet",
