@@ -76,9 +76,6 @@
     el('proxyPort').value = state.proxyPort || '';
     el('extraDomains').value = state.extraDomains || '';
     el('excludeDomains').value = state.excludeDomains || '';
-    el('authEnabled').checked = !!state.authEnabled;
-    el('authUser').value = state.authUser || '';
-    el('authPass').value = state.authPass || '';
     buildGroups(state);
     updateMode();
   }
@@ -96,10 +93,7 @@
       proxyPort: parseInt(el('proxyPort').value, 10) || 8443,
       groups: groups,
       extraDomains: el('extraDomains').value.trim(),
-      excludeDomains: el('excludeDomains').value.trim(),
-      authEnabled: el('authEnabled').checked,
-      authUser: el('authUser').value,
-      authPass: el('authPass').value
+      excludeDomains: el('excludeDomains').value.trim()
     };
   }
 
@@ -108,10 +102,6 @@
     el('mode').textContent = state.enabled
       ? 'прокси ' + state.proxyHost + ':' + state.proxyPort
       : 'выключен — трафик напрямую';
-    el('authFields').style.opacity = state.authEnabled ? '1' : '.5';
-    el('authHint').textContent = IS_FIREFOX
-      ? 'В Firefox учётные данные прокси вводит сам браузер при запросе 407.'
-      : 'Прокси без пароля — оставьте выключенным.';
   }
 
   function save() {
@@ -168,7 +158,6 @@
     el(id).addEventListener('input', updateMode);
     el(id).addEventListener('change', save);
   });
-  el('authEnabled').addEventListener('change', function () { updateMode(); save(); });
 
   load();
 })();

@@ -16,7 +16,6 @@
 
   var action = api.action || api.browserAction;
   var state = null;
-  var authCache = { host: '', port: 0, user: '', pass: '' };
 
   function log() {
     var args = Array.prototype.slice.call(arguments);
@@ -122,13 +121,6 @@
   function apply(next, force) {
     state = next;
 
-    authCache = {
-      host: String(state.proxyHost || '').toLowerCase(),
-      port: parseInt(state.proxyPort, 10) || 8443,
-      user: state.authEnabled ? String(state.authUser || '') : '',
-      pass: state.authEnabled ? String(state.authPass || '') : ''
-    };
-
     setBadge(state.enabled);
 
     var domains = state.enabled ? FYT_SETTINGS.collectDomains(state) : [];
@@ -171,29 +163,6 @@
     });
   }
 
-  // 407 от нашего прокси: подставляем логин/пароль из настроек. В Firefox
-  // ввод учётных данных делает сам браузер, поэтому слушатель только для Chromium.
-  function registerAuthHandler() {
-    if (IS_FIREFOX || !api.webRequest || !api.webRequest.onAuthRequired) return;
-    var listener = function (details, callback) {
-      var wantsAuth =
-        details &&
-        details.isProxy &&
-        authCache.user &&
-        String(details.challenger && details.challenger.host || '').toLowerCase() === authCache.host;
-      if (!wantsAuth) {
-        callback({});
-        return;
-      }
-      callback({ authCredentials: { username: authCache.user, password: authCache.pass } });
-    };
-    try {
-      api.webRequest.onAuthRequired.addListener(listener, { urls: ['<all_urls>'] }, ['asyncBlocking']);
-    } catch (e) {
-      log('onAuthRequired недоступен:', e && e.message);
-    }
-  }
-
   api.storage.onChanged.addListener(function (changes, area) {
     if (area !== 'sync' || !changes[STORAGE_KEY]) return;
     apply(FYT_SETTINGS.withDefaults(changes[STORAGE_KEY].newValue), true);
@@ -210,8 +179,6 @@
   if (api.runtime.onStartup) {
     api.runtime.onStartup.addListener(refresh);
   }
-
-  registerAuthHandler();
 
   // Сообщения из UI: сохранить настройки или отдать текущее состояние.
   api.runtime.onMessage.addListener(function (message, sender, sendResponse) {

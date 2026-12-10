@@ -13,7 +13,7 @@ const flush = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Минимальная заглушка chrome.* — ровно те API, которые использует фон. */
 function makeChrome() {
-  const listeners = { changed: [], installed: [], startup: [], message: [], auth: [] };
+  const listeners = { changed: [], installed: [], startup: [], message: [] };
   const store = {};
   const proxySets = [];
   const proxyListeners = [];
@@ -62,9 +62,6 @@ function makeChrome() {
       onStartup: { addListener: (fn) => listeners.startup.push(fn) },
       onMessage: { addListener: (fn) => listeners.message.push(fn) }
     },
-    webRequest: {
-      onAuthRequired: { addListener: (fn) => listeners.auth.push(fn) }
-    }
   };
 
   return { chrome, listeners, store, proxySets, proxyListeners, badge };
@@ -186,38 +183,4 @@ test('Firefox-сборка маршрутизирует через proxy.onReque
   );
   await flush();
   assert.strictEqual(fake.proxyListeners.length, 0, 'выключение снимает слушатель');
-  assert.strictEqual(fake.listeners.auth.length, 0, 'в Firefox слушатель авторизации не нужен');
-});
-
-test('пароль прокси уходит в onAuthRequired только для своего хоста', async () => {
-  const fake = loadBackground();
-  await flush();
-
-  let response = null;
-  fake.listeners.message.forEach((fn) =>
-    fn(
-      {
-        type: 'fyt:save',
-        settings: { enabled: true, authEnabled: true, authUser: 'u', authPass: 'p' }
-      },
-      {},
-      (value) => { response = value; }
-    )
-  );
-  await flush();
-  assert.ok(response && response.ok);
-
-  const listener = fake.listeners.auth[0];
-  assert.ok(listener, 'слушатель авторизации должен быть зарегистрирован');
-
-  // Объекты приходят из другого vm-контекста, поэтому сравниваем через JSON.
-  const plain = (value) => JSON.parse(JSON.stringify(value));
-
-  let creds = null;
-  listener({ isProxy: true, challenger: { host: '127.0.0.1' } }, (value) => { creds = value; });
-  assert.deepStrictEqual(plain(creds), { authCredentials: { username: 'u', password: 'p' } });
-
-  creds = null;
-  listener({ isProxy: true, challenger: { host: 'evil.example' } }, (value) => { creds = value; });
-  assert.deepStrictEqual(plain(creds), {});
 });

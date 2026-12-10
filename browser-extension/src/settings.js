@@ -20,10 +20,7 @@
     // accounts.google.com по умолчанию напрямую: через чужой IP Google может
     // потребовать подтверждение аккаунта (см. README).
     extraDomains: '',
-    excludeDomains: 'accounts.google.com',
-    authEnabled: false,
-    authUser: '',
-    authPass: ''
+    excludeDomains: 'accounts.google.com'
   };
 
   var domainApi = root.FYT_DOMAINS || (typeof require === 'function' ? require('./domains.js') : null);

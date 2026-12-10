@@ -43,7 +43,7 @@ const TARGETS = [
       manifest_version: 3,
       ...baseManifest(),
       minimum_chrome_version: '102',
-      permissions: ['proxy', 'storage', 'webRequest'],
+      permissions: ['proxy', 'storage'],
       background: { service_worker: 'sw.js' }
     })
   },
@@ -55,7 +55,7 @@ const TARGETS = [
       ...baseManifest(),
       name: `${TITLE} — прокси (Яндекс Браузер)`,
       minimum_chrome_version: '102',
-      permissions: ['proxy', 'storage', 'webRequest'],
+      permissions: ['proxy', 'storage'],
       background: { service_worker: 'sw.js' }
     })
   },
