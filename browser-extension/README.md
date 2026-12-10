@@ -19,6 +19,10 @@ npm run build      # node build.mjs
 | `dist/yandex/` | `free-youtube-53-yandex-1.0.0.zip` | Яндекс Браузер |
 | `dist/firefox/` | `free-youtube-53-firefox-1.0.0.zip` | Firefox 140+ |
 
+Готовые сборки закоммичены в `dist/` (распакованные каталоги и zip-архивы) — расширение
+можно установить без Node.js. `npm run build` нужен только чтобы обновить их после правок
+в `src/`.
+
 Сборка не требует зависимостей из npm: только Node.js и `zip`. Иконки генерируются
 скриптом `python3 tools/make-icons.py` (уже закоммичены в `src/icons/`).
 
