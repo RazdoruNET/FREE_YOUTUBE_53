@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import os
 import json
 import struct
 import subprocess
@@ -110,6 +111,7 @@ class NativeInvocationTest(unittest.TestCase):
         self.assertFalse(native_messaging.is_native_invocation(['--debug']))
 
 
+@unittest.skipIf(os.name == 'nt', 'лаунчер *.sh существует только на POSIX')
 class LauncherTest(unittest.TestCase):
     def test_launcher_runs_host_as_module_from_repo_root(self):
         with tempfile.TemporaryDirectory() as tmp:
