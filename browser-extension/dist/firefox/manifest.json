@@ -1,0 +1,53 @@
+{
+  "manifest_version": 3,
+  "name": "Free YouTube 53 — прокси",
+  "version": "1.0.0",
+  "description": "Направляет YouTube, Telegram, Instagram, Facebook, TikTok и Gemini через локальный SNI-Swap прокси, остальное — напрямую.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "Free YouTube 53",
+    "default_popup": "ui.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "permissions": [
+    "proxy",
+    "storage"
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "free-youtube-53@razdorunet",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    },
+    "gecko_android": {
+      "strict_min_version": "150.0"
+    }
+  },
+  "background": {
+    "scripts": [
+      "platform.js",
+      "domains.js",
+      "pac.js",
+      "settings.js",
+      "background.js"
+    ]
+  }
+}

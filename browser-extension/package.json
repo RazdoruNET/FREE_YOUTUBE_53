@@ -1,0 +1,11 @@
+{
+  "name": "free-youtube-53-browser-extension",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Расширение для Chrome, Яндекс Браузера и Firefox: прокси только для нужных доменов",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/*.test.js",
+    "icons": "python3 tools/make-icons.py"
+  }
+}
