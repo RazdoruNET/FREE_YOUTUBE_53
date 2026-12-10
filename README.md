@@ -150,11 +150,12 @@ sudo update-ca-certificates
 
 | ОС | Файл | Запуск |
 | --- | --- | --- |
-| macOS | `FREE YOUTUBE.app`, `free-youtube-53-1.0.0.dmg` | перетащить в «Программы» и открыть |
+| macOS (Apple Silicon) | `FREE YOUTUBE.app`, `free-youtube-53-1.0.0-macos-arm64.dmg` | перетащить в «Программы» и открыть |
+| macOS (Intel) | `FREE YOUTUBE.app`, `free-youtube-53-1.0.0-macos-x86_64.dmg` | то же самое |
 | Windows | `FreeYouTube53.exe`, `free-youtube-53-1.0.0-windows.zip` | запустить `.exe` |
 | Linux | `free-youtube-53`, `free-youtube-53-1.0.0-linux.tar.gz` | распаковать и запустить |
 
-PyInstaller не кросс-компилирует: собирайте на целевой ОС. Готовые сборки macOS и Linux лежат в репозитории — `releases/<версия>/`. Сборка для Windows появится там же после запуска на Windows; при пуше тега `v*` CI (`.github/workflows/build-app.yml`) собирает все три ОС и прикрепляет файлы к GitHub Release.
+PyInstaller не кросс-компилирует: собирайте на целевой ОС. Готовые сборки для всех трёх ОС лежат в репозитории — `releases/<версия>/`; при пуше тега `v*` CI (`.github/workflows/build-app.yml`) пересобирает их и прикрепляет к GitHub Release.
 
 Что делает приложение:
 

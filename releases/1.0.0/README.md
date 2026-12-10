@@ -6,9 +6,13 @@
 
 | Файл | ОС | Как запустить |
 | --- | --- | --- |
-| `free-youtube-53-1.0.0.dmg` | macOS | открыть образ, перетащить «FREE YOUTUBE» в «Программы», запустить |
+| `free-youtube-53-1.0.0-macos-arm64.dmg` | macOS, Apple Silicon | открыть образ, перетащить «FREE YOUTUBE» в «Программы», запустить |
+| `free-youtube-53-1.0.0-macos-x86_64.dmg` | macOS, Intel | то же самое |
+| `free-youtube-53-1.0.0-windows.zip` | Windows x86_64 | распаковать и запустить `FreeYouTube53.exe` |
 | `free-youtube-53-1.0.0-linux.tar.gz` | Linux x86_64 | `tar -xzf …`, затем `./free-youtube-53` |
-| `free-youtube-53-1.0.0-windows.zip` | Windows x86_64 | собирается на Windows или в CI, см. ниже |
+
+Две сборки macOS отличаются только архитектурой: Apple Silicon не запускает
+x86_64-сборку без Rosetta, а Intel-сборка arm64 не понимает вовсе.
 
 После первого запуска приложение само прописывает native messaging host для
 Chrome, Chromium, Яндекс Браузера, Edge и Firefox — расширение сразу может

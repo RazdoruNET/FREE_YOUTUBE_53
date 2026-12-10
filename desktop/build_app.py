@@ -3,7 +3,7 @@
 Собирать нужно на целевой ОС: PyInstaller не умеет кросс-компиляцию. Скрипт
 создаёт в `desktop/build/dist/`:
 
-    macOS    FREE YOUTUBE.app + free-youtube-53-<версия>.dmg
+    macOS    FREE YOUTUBE.app + free-youtube-53-<версия>-macos-<архитектура>.dmg
     Windows  FreeYouTube53.exe + free-youtube-53-<версия>-windows.zip
     Linux    free-youtube-53 + free-youtube-53-<версия>-linux.tar.gz
 
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import platform
 import shutil
 import subprocess
 import sys
@@ -104,11 +105,17 @@ def build_pyinstaller(target: str) -> None:
     subprocess.run(pyinstaller_args(target), check=True, cwd=str(ROOT))
 
 
+def macos_arch() -> str:
+    machine = platform.machine().lower()
+    return 'arm64' if machine in ('arm64', 'aarch64') else 'x86_64'
+
+
 def package_macos() -> list[Path]:
     app = DIST / '{}.app'.format(app_name('macos'))
     if not app.exists():
         raise SystemExit('не найден {}'.format(app))
-    dmg = DIST / 'free-youtube-53-{}.dmg'.format(VERSION)
+    # Архитектура в имени: Apple Silicon и Intel не взаимозаменяемы.
+    dmg = DIST / 'free-youtube-53-{}-macos-{}.dmg'.format(VERSION, macos_arch())
     if dmg.exists():
         dmg.unlink()
     subprocess.run([
