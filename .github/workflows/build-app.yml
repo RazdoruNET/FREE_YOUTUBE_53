@@ -29,9 +29,26 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r desktop/requirements.txt
       - name: Сборка
-        run: python desktop/build_app.py
+        shell: bash
+        run: |
+          set -o pipefail
+          python desktop/build_app.py 2>&1 | tee build.log
       - name: Тесты
-        run: python -m unittest desktop.test_native_host desktop.test_entry
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m unittest desktop.test_native_host desktop.test_entry 2>&1 | tee test.log
+      - name: Диагностика
+        if: failure()
+        shell: bash
+        run: |
+          # Аннотации видны без доступа к логам: так причина падения не теряется.
+          for log in build.log test.log; do
+            [ -f "$log" ] || continue
+            while IFS= read -r line; do
+              echo "::error file=$log::$line"
+            done < <(tail -n 25 "$log")
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: free-youtube-53-${{ matrix.artifact }}

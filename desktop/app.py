@@ -21,9 +21,6 @@ import threading
 import xml.sax.saxutils
 from pathlib import Path
 
-import pystray
-from pystray import Menu, MenuItem
-
 from . import backend, icons, systemproxy
 from .mainthread import Dispatcher
 
@@ -184,6 +181,10 @@ class TrayApp:
     # -- запуск ------------------------------------------------------------- #
 
     def run(self) -> None:
+        # pystray выбирает бэкенд при импорте и на Linux без DISPLAY падает,
+        # поэтому импорт локальный: модуль должен импортироваться и headless.
+        import pystray
+
         options = {}
         if sys.platform == 'darwin':
             import AppKit
@@ -217,7 +218,9 @@ class TrayApp:
 
     # -- интерфейс ---------------------------------------------------------- #
 
-    def _menu(self) -> Menu:
+    def _menu(self):
+        from pystray import Menu, MenuItem
+
         items = [
             MenuItem(self._status_text, None, enabled=False, default=False),
             MenuItem(self._toggle_text, self.toggle, default=True,
