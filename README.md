@@ -94,7 +94,7 @@ sudo update-ca-certificates
 
 ------------------------------
 ## 🌐 Интеграция с браузером## Вариант А: Готовое расширение (Chrome, Яндекс Браузер, Firefox)
-Расширение из `browser-extension/` само направляет через прокси только нужные домены, остальное пускает напрямую — SwitchyOmega и ручные правила не нужны.
+Расширение из `browser-extension/` само направляет через прокси только нужные домены, остальное пускает напрямую — SwitchyOmega и ручные правила не нужны. Готовые сборки уже лежат в `browser-extension/dist/`; пересобрать после правок в `src/`:
 
     cd browser-extension
     npm run build
@@ -104,6 +104,12 @@ sudo update-ca-certificates
    * `free-youtube-53-chrome-1.0.0.zip` — Chrome/Chromium/Edge: `chrome://extensions` → «Режим разработчика» → «Загрузить распакованное расширение» → папка `dist/chrome`;
    * `free-youtube-53-yandex-1.0.0.zip` — Яндекс Браузер: `browser://extensions` → «Режим разработчика» → «Загрузить распакованное расширение» → папка `dist/yandex`;
    * `free-youtube-53-firefox-1.0.0.zip` — Firefox 140+: `about:debugging#/runtime/this-firefox` → «Загрузить временное дополнение…» → `dist/firefox/manifest.json` (временное живёт до перезапуска; для постоянной установки подпишите архив на addons.mozilla.org).
+
+Включение в попапе поднимает и сам `proxy.py`, выключение — останавливает его. Браузер не даёт расширению запускать процессы, поэтому один раз зарегистрируйте связующее звено native messaging (из корня репозитория):
+
+    python3 -m desktop.native_messaging install
+
+После установки перезапустите браузер. Проверить регистрацию — `python3 -m desktop.native_messaging status`.
 
 В попапе расширения: адрес прокси (по умолчанию `127.0.0.1:8443`), галочки по сервисам (YouTube, Telegram, Instagram, Facebook, TikTok, Gemini), свои домены, исключения и кнопка «Проверить». Пароль прокси (`YT_PROXY_AUTH`) в Chromium подставляется автоматически.
 

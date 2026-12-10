@@ -39,6 +39,63 @@
     node.className = 'status' + (kind ? ' ' + kind : '');
   }
 
+  var proxyTimer = null;
+
+  function describeProxy(proxy) {
+    var state = proxy && proxy.state;
+    if (state === 'running') return 'Прокси запущен';
+    if (state === 'external') return 'Прокси запущен другим процессом';
+    if (state === 'stopped') return 'Прокси остановлен';
+    if (state === 'starting') return 'Включаю прокси…';
+    if (state === 'stopping') return 'Останавливаю прокси…';
+    if (state === 'unavailable') {
+      return 'Автозапуск недоступен: установите native host (см. README)';
+    }
+    if (state === 'error') {
+      return 'Прокси не запустился' + (proxy.detail ? ': ' + proxy.detail : '');
+    }
+    return '';
+  }
+
+  var PROXY_PENDING = { idle: true, starting: true, stopping: true };
+
+  /** Опрашивает фон, пока прокси стартует или останавливается. */
+  function trackProxy(enabled, domains) {
+    clearTimeout(proxyTimer);
+    var attempts = 0;
+
+    function finish(proxy) {
+      var text = describeProxy(proxy);
+      var kind = 'ok';
+      if (!text) {
+        text = enabled ? 'Доменов: ' + domains : 'Выключено';
+      } else if (proxy.state === 'unavailable' || proxy.state === 'error') {
+        kind = 'bad';
+      } else if (enabled && proxy.state === 'running') {
+        text += ' · доменов ' + domains;
+      }
+      setStatus(text, kind);
+    }
+
+    function tick() {
+      send({ type: 'fyt:proxy' }).then(function (proxy) {
+        var pending = !proxy || PROXY_PENDING[proxy.state] === true;
+        if (pending && attempts++ < 40) {
+          setStatus(enabled ? 'Включаю прокси…' : 'Останавливаю прокси…');
+          proxyTimer = setTimeout(tick, 700);
+          return;
+        }
+        if (!proxy) {
+          setStatus('Нет ответа от фона', 'bad');
+          return;
+        }
+        finish(proxy);
+      });
+    }
+
+    tick();
+  }
+
   function buildGroups(settings) {
     var box = el('groups');
     box.textContent = '';
@@ -114,7 +171,7 @@
       }
       saved = response.settings;
       updateMode();
-      setStatus('Применено: доменов ' + response.domains.length, 'ok');
+      trackProxy(response.settings.enabled, response.domains.length);
     });
   }
 
@@ -141,7 +198,7 @@
     return send({ type: 'fyt:get' }).then(function (response) {
       if (response && response.settings) {
         render(response.settings);
-        setStatus(response.settings.enabled ? 'Доменов: ' + response.domains.length : 'Выключено');
+        trackProxy(response.settings.enabled, response.domains.length);
         return;
       }
       // Фон мог ещё не проснуться — читаем настройки напрямую.

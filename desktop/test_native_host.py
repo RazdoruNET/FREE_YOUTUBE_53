@@ -1,0 +1,215 @@
+"""Тесты native messaging host и установщика манифестов."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from desktop import native_host, native_messaging
+
+
+class FakeProc:
+    def __init__(self, pid: int = 4242):
+        self.pid = pid
+        self.returncode = None
+        self.terminated = False
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self):
+        self.terminated = True
+
+
+class ExtensionIdTest(unittest.TestCase):
+    def test_id_is_sha256_prefix_mapped_to_letters(self):
+        key = native_messaging.extension_key()
+        digest = hashlib.sha256(native_messaging.base64.b64decode(key)).hexdigest()[:32]
+        expected = ''.join(chr(ord('a') + int(char, 16)) for char in digest)
+        self.assertEqual(native_messaging.extension_id(), expected)
+        self.assertRegex(expected, r'^[a-p]{32}$')
+
+    def test_manifests_differ_for_chromium_and_firefox(self):
+        launcher = Path('/tmp/native-host.sh')
+        chromium = native_messaging.manifest('chromium', launcher, 'abc')
+        firefox = native_messaging.manifest('firefox', launcher, 'abc')
+
+        self.assertEqual(chromium['name'], native_messaging.HOST_NAME)
+        self.assertEqual(chromium['type'], 'stdio')
+        self.assertEqual(chromium['allowed_origins'], ['chrome-extension://abc/'])
+        self.assertNotIn('allowed_extensions', chromium)
+
+        self.assertEqual(firefox['allowed_extensions'], [native_messaging.GECKO_ID])
+        self.assertNotIn('allowed_origins', firefox)
+
+
+class LauncherTest(unittest.TestCase):
+    def test_launcher_runs_host_as_module_from_repo_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(native_messaging.backend, 'app_data_dir',
+                                   return_value=Path(tmp)), \
+                 mock.patch.object(native_messaging, 'HOST_SCRIPT', Path(native_messaging.__file__)), \
+                 mock.patch.object(native_messaging, 'python_executable', return_value='/usr/bin/python3'):
+                path = native_messaging.write_launcher()
+                text = path.read_text(encoding='utf-8')
+
+        self.assertTrue(text.startswith('#!/bin/sh\n'))
+        self.assertIn('cd {}'.format(native_messaging.shlex.quote(str(native_messaging.REPO_ROOT))), text)
+        self.assertIn('/usr/bin/python3 -m desktop.native_host', text)
+
+    def test_generated_launcher_speaks_native_protocol(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(native_messaging.backend, 'app_data_dir',
+                                   return_value=Path(tmp)), \
+                 mock.patch.object(native_messaging, 'python_executable', return_value=sys.executable):
+                launcher = native_messaging.write_launcher()
+
+            payload = json.dumps({'cmd': 'status'}).encode('utf-8')
+            proc = subprocess.run(
+                [str(launcher)],
+                input=struct.pack('<I', len(payload)) + payload,
+                capture_output=True, timeout=60,
+            )
+
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode('utf-8', 'replace'))
+        (length,) = struct.unpack('<I', proc.stdout[:4])
+        response = json.loads(proc.stdout[4:4 + length])
+        # Прокси может быть не запущен: важен корректный ответ хоста, а не его состояние.
+        self.assertTrue(response['ok'])
+        self.assertIn('running', response)
+
+
+class ControllerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state_dir = Path(self.tmp.name)
+
+    def controller(self, probe, spawn=None):
+        return native_host.ProxyController(state_dir=self.state_dir, probe=probe, spawn=spawn)
+
+    def test_start_does_not_spawn_when_port_is_busy(self):
+        def spawn(host, port):
+            raise AssertionError('второй прокси запускать нельзя')
+
+        result = self.controller(lambda host, port: True, spawn).start('127.0.0.1', 8443)
+
+        self.assertTrue(result['ok'])
+        self.assertTrue(result['running'])
+        self.assertTrue(result['external'])
+        self.assertFalse(result['managed'])
+        self.assertFalse(self.controller(lambda host, port: True).pid_file.exists())
+
+    def test_start_spawns_proxy_and_remembers_pid(self):
+        opened = {'value': False}
+
+        def probe(host, port):
+            return opened['value']
+
+        def spawn(host, port):
+            opened['value'] = True
+            return FakeProc(pid=4242)
+
+        with mock.patch.object(native_host, 'pid_alive', return_value=True), \
+             mock.patch.object(native_host, 'looks_like_proxy', return_value=True):
+            result = self.controller(probe, spawn).start('127.0.0.1', 18443)
+            self.assertTrue(result['ok'])
+            self.assertTrue(result['managed'])
+            self.assertEqual(result['pid'], 4242)
+
+            record = json.loads((self.state_dir / 'proxy.pid.json').read_text())
+            self.assertEqual(record['pid'], 4242)
+            self.assertEqual(record['port'], 18443)
+
+            status = self.controller(probe).status()
+            self.assertTrue(status['running'])
+            self.assertTrue(status['managed'])
+            self.assertFalse(status['external'])
+
+    def test_start_restarts_proxy_when_port_changes(self):
+        (self.state_dir / 'proxy.pid.json').write_text(json.dumps({
+            'pid': 4242, 'host': '127.0.0.1', 'port': 8443
+        }))
+        spawns = []
+        opened = {'value': False}
+
+        def probe(host, port):
+            return opened['value']
+
+        def spawn(host, port):
+            spawns.append((host, port))
+            opened['value'] = True
+            return FakeProc(pid=777)
+
+        with mock.patch.object(native_host, 'pid_alive', side_effect=[True, True, False, True]), \
+             mock.patch.object(native_host, 'looks_like_proxy', return_value=True), \
+             mock.patch.object(native_host.os, 'kill') as kill:
+            controller = self.controller(probe, spawn)
+            result = controller.start('127.0.0.1', 9000)
+
+        self.assertTrue(result['ok'])
+        self.assertEqual(spawns, [('127.0.0.1', 9000)])
+        kill.assert_called_once_with(4242, native_host.signal.SIGTERM)
+
+    def test_stop_terminates_only_managed_proxy(self):
+        (self.state_dir / 'proxy.pid.json').write_text(json.dumps({
+            'pid': 4242, 'host': '127.0.0.1', 'port': 8443
+        }))
+
+        with mock.patch.object(native_host, 'pid_alive', side_effect=[True, True, False]), \
+             mock.patch.object(native_host, 'looks_like_proxy', return_value=True), \
+             mock.patch.object(native_host.os, 'kill') as kill:
+            result = self.controller(lambda host, port: False).stop()
+
+        self.assertTrue(result['ok'])
+        self.assertTrue(result['stopped'])
+        self.assertFalse(result['running'])
+        kill.assert_called_once_with(4242, native_host.signal.SIGTERM)
+        self.assertFalse((self.state_dir / 'proxy.pid.json').exists())
+
+    def test_stop_leaves_external_process_alone(self):
+        result = self.controller(lambda host, port: True).stop()
+
+        self.assertTrue(result['ok'])
+        self.assertFalse(result['stopped'])
+        self.assertTrue(result['running'])
+        self.assertTrue(result['external'])
+
+
+class ProtocolTest(unittest.TestCase):
+    def test_roundtrip(self):
+        stream = io.BytesIO()
+        native_host.write_message({'cmd': 'status', 'текст': 'прокси'}, stream)
+        stream.seek(0)
+        self.assertEqual(native_host.read_message(stream), {'cmd': 'status', 'текст': 'прокси'})
+        self.assertIsNone(native_host.read_message(stream))
+
+    def test_handle_message_validates_input(self):
+        controller = mock.Mock()
+        with mock.patch.object(native_host, 'log'):
+            self.assertFalse(native_host.handle_message({'cmd': 'nope'}, controller)['ok'])
+            self.assertFalse(native_host.handle_message({'cmd': 'start', 'port': 0}, controller)['ok'])
+        controller.start.assert_not_called()
+
+    def test_handle_message_dispatches_start_and_stop(self):
+        controller = mock.Mock()
+        controller.start.return_value = {'ok': True}
+        controller.stop.return_value = {'ok': True}
+
+        native_host.handle_message({'cmd': 'start', 'host': '127.0.0.1', 'port': 9000}, controller)
+        native_host.handle_message({'cmd': 'stop'}, controller)
+
+        controller.start.assert_called_once_with('127.0.0.1', 9000)
+        controller.stop.assert_called_once_with()
+
+
+if __name__ == '__main__':
+    unittest.main()

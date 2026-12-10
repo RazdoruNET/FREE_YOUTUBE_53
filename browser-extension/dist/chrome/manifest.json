@@ -9,6 +9,7 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsjaQTP36y0WGYQMW9+XRBbn+YsBXDxxmKefIZetpPTIbWy6BTqL7XVIcUR7BHQGlVoivz2DrUH7d9v/AzbiJpxsqCuSJEGaE2NoBA2F09SdPuMLInqw+tcRWk7A1U+h06ADhJjnXN8kMRUDxXgGlDzysvhr7LpTMEarrPwt0/EZiJ67am9vxVaUxKXbceouLiL70f9fAL3/9iFLijuyRPBYYyr8uzkA8Y5rNzBdCQgAlkMXWi6hFcNi8WywfzgFBx3NlkUOBJsKPhlCYqXEjaYW1R/Qcxp0gXJEdZ0w77O0oKvOgz08MrjDoqRTsrfVprInN4PIoGZTlS2Ef+sT5pwIDAQAB",
   "action": {
     "default_title": "Free YouTube 53",
     "default_popup": "ui.html",
@@ -26,7 +27,8 @@
   "minimum_chrome_version": "102",
   "permissions": [
     "proxy",
-    "storage"
+    "storage",
+    "nativeMessaging"
   ],
   "background": {
     "service_worker": "sw.js"

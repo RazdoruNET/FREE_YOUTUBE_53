@@ -25,7 +25,8 @@
   },
   "permissions": [
     "proxy",
-    "storage"
+    "storage",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "<all_urls>"

@@ -1,5 +1,6 @@
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -9,6 +10,14 @@ const DIST = path.join(ROOT, 'dist');
 
 const pkg = JSON.parse(await readFile(path.join(ROOT, 'package.json'), 'utf8'));
 const VERSION = pkg.version;
+
+// Публичный ключ фиксирует ID расширения Chromium: иначе у распакованной
+// сборки ID зависит от пути, и native messaging host не сможет её пустить.
+const EXTENSION_KEY = (await readFile(path.join(ROOT, 'extension-key.b64'), 'utf8')).trim();
+const EXTENSION_ID = (() => {
+  const nibbles = createHash('sha256').update(Buffer.from(EXTENSION_KEY, 'base64')).digest('hex').slice(0, 32);
+  return nibbles.replace(/[0-9a-f]/g, (c) => String.fromCharCode(97 + parseInt(c, 16)));
+})();
 
 const SHARED_FILES = ['domains.js', 'pac.js', 'settings.js', 'background.js', 'ui.html', 'ui.css', 'ui.js'];
 const ICON_SIZES = [16, 32, 48, 128];
@@ -20,12 +29,13 @@ const TITLE = 'Free YouTube 53';
 const DESCRIPTION =
   'Направляет YouTube, Telegram, Instagram, Facebook, TikTok и Gemini через локальный SNI-Swap прокси, остальное — напрямую.';
 
-function baseManifest() {
+function baseManifest(withKey) {
   return {
     name: `${TITLE} — прокси`,
     version: VERSION,
     description: DESCRIPTION,
     icons: ICONS,
+    ...(withKey ? { key: EXTENSION_KEY } : {}),
     action: {
       default_title: TITLE,
       default_popup: 'ui.html',
@@ -41,9 +51,9 @@ const TARGETS = [
     label: 'Chrome / Chromium / Edge',
     manifest: () => ({
       manifest_version: 3,
-      ...baseManifest(),
+      ...baseManifest(true),
       minimum_chrome_version: '102',
-      permissions: ['proxy', 'storage'],
+      permissions: ['proxy', 'storage', 'nativeMessaging'],
       background: { service_worker: 'sw.js' }
     })
   },
@@ -52,10 +62,10 @@ const TARGETS = [
     label: 'Яндекс Браузер',
     manifest: () => ({
       manifest_version: 3,
-      ...baseManifest(),
+      ...baseManifest(true),
       name: `${TITLE} — прокси (Яндекс Браузер)`,
       minimum_chrome_version: '102',
-      permissions: ['proxy', 'storage'],
+      permissions: ['proxy', 'storage', 'nativeMessaging'],
       background: { service_worker: 'sw.js' }
     })
   },
@@ -64,8 +74,8 @@ const TARGETS = [
     label: 'Firefox',
     manifest: () => ({
       manifest_version: 3,
-      ...baseManifest(),
-      permissions: ['proxy', 'storage'],
+      ...baseManifest(false),
+      permissions: ['proxy', 'storage', 'nativeMessaging'],
       // proxy.onRequest требует host permissions на те URL, которые фильтруем:
       // без <all_urls> свои домены из настроек работать не будут.
       host_permissions: ['<all_urls>'],
@@ -139,7 +149,8 @@ async function main() {
     console.log(`✔ ${target.id.padEnd(8)} ${path.relative(ROOT, archive)}  (${target.label})`);
   }
 
-  console.log('\nЗагрузить распакованное расширение:');
+  console.log('\nID расширения Chromium (для native messaging):', EXTENSION_ID);
+  console.log('Загрузить распакованное расширение:');
   console.log('  chrome://extensions        → Режим разработчика → Загрузить распакованное');
   console.log('  browser://extensions (Яндекс) → Режим разработчика → Загрузить распакованное');
   console.log('  about:debugging#/runtime/this-firefox → Загрузить временное дополнение');

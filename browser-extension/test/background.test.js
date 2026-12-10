@@ -12,12 +12,38 @@ const SCRIPTS = ['domains.js', 'pac.js', 'settings.js', 'background.js'];
 const flush = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Минимальная заглушка chrome.* — ровно те API, которые использует фон. */
-function makeChrome() {
+function makeChrome(options = {}) {
   const listeners = { changed: [], installed: [], startup: [], message: [] };
   const store = {};
   const proxySets = [];
   const proxyListeners = [];
+  const nativeCalls = [];
   const badge = { text: '', title: '' };
+
+  const runtime = {
+    onInstalled: { addListener: (fn) => listeners.installed.push(fn) },
+    onStartup: { addListener: (fn) => listeners.startup.push(fn) },
+    onMessage: { addListener: (fn) => listeners.message.push(fn) },
+    lastError: null,
+    sendNativeMessage: (host, message, callback) => {
+      nativeCalls.push({ host, message: JSON.parse(JSON.stringify(message)) });
+      Promise.resolve().then(() => {
+        if (options.nativeError) {
+          runtime.lastError = { message: options.nativeError };
+          callback(undefined);
+          runtime.lastError = null;
+          return;
+        }
+        callback({
+          ok: true,
+          running: message.cmd === 'start',
+          managed: message.cmd === 'start',
+          stopped: message.cmd === 'stop'
+        });
+      });
+      return undefined;
+    }
+  };
 
   const chrome = {
     storage: {
@@ -57,19 +83,21 @@ function makeChrome() {
       setBadgeBackgroundColor: () => {},
       setTitle: (v) => { badge.title = v.title; }
     },
-    runtime: {
-      onInstalled: { addListener: (fn) => listeners.installed.push(fn) },
-      onStartup: { addListener: (fn) => listeners.startup.push(fn) },
-      onMessage: { addListener: (fn) => listeners.message.push(fn) }
-    },
+    runtime
   };
 
-  return { chrome, listeners, store, proxySets, proxyListeners, badge };
+  return { chrome, listeners, store, proxySets, proxyListeners, nativeCalls, badge };
 }
 
-function loadBackground(platform = 'chromium') {
-  const fake = makeChrome();
-  const sandbox = { chrome: fake.chrome, console: { log() {}, warn() {}, error() {} }, URL };
+function loadBackground(platform = 'chromium', options = {}) {
+  const fake = makeChrome(options);
+  const sandbox = {
+    chrome: fake.chrome,
+    console: { log() {}, warn() {}, error() {} },
+    URL,
+    setTimeout,
+    clearTimeout
+  };
   vm.createContext(sandbox);
   sandbox.self = sandbox;
   sandbox.FYT_PLATFORM = platform;
@@ -80,6 +108,16 @@ function loadBackground(platform = 'chromium') {
   }
 
   return fake;
+}
+
+function nativeCommands(fake) {
+  return fake.nativeCalls.map((call) => call.message.cmd);
+}
+
+async function proxyState(fake) {
+  let response = null;
+  fake.listeners.message.forEach((fn) => fn({ type: 'fyt:proxy' }, {}, (value) => { response = value; }));
+  return response;
 }
 
 function pacOf(setCall) {
@@ -183,4 +221,82 @@ test('Firefox-сборка маршрутизирует через proxy.onReque
   );
   await flush();
   assert.strictEqual(fake.proxyListeners.length, 0, 'выключение снимает слушатель');
+});
+
+test('включение запускает сам прокси через native host', async () => {
+  const fake = loadBackground();
+  await flush();
+
+  assert.strictEqual(fake.nativeCalls.length, 1);
+  assert.strictEqual(fake.nativeCalls[0].host, 'com.razdor.free_youtube_53');
+  assert.deepStrictEqual(fake.nativeCalls[0].message, {
+    cmd: 'start',
+    host: '127.0.0.1',
+    port: 8443
+  });
+
+  const proxy = await proxyState(fake);
+  assert.strictEqual(proxy.state, 'running');
+});
+
+test('выключение останавливает прокси', async () => {
+  const fake = loadBackground();
+  await flush();
+
+  fake.listeners.changed.forEach((fn) =>
+    fn({ settings: { oldValue: undefined, newValue: { enabled: false } } }, 'sync')
+  );
+  await flush();
+
+  assert.ok(nativeCommands(fake).includes('stop'));
+  const proxy = await proxyState(fake);
+  assert.strictEqual(proxy.state, 'stopped');
+});
+
+test('новый порт передаётся в native host', async () => {
+  const fake = loadBackground();
+  await flush();
+
+  fake.listeners.message.forEach((fn) =>
+    fn(
+      { type: 'fyt:save', settings: { enabled: true, proxyPort: 9000 } },
+      {},
+      () => {}
+    )
+  );
+  await flush();
+
+  const last = fake.nativeCalls.at(-1).message;
+  assert.strictEqual(last.cmd, 'start');
+  assert.strictEqual(last.port, 9000);
+});
+
+test('без native host состояние unavailable', async () => {
+  const fake = loadBackground('chromium', {
+    nativeError: 'Specified native messaging host not found.'
+  });
+  await flush();
+
+  const proxy = await proxyState(fake);
+  assert.strictEqual(proxy.state, 'unavailable');
+  assert.match(proxy.detail, /native messaging host/);
+});
+
+test('удалённый прокси не запускает локальный процесс', async () => {
+  const fake = loadBackground();
+  await flush();
+  fake.nativeCalls.length = 0;
+
+  fake.listeners.message.forEach((fn) =>
+    fn(
+      { type: 'fyt:save', settings: { enabled: true, proxyHost: '10.0.0.5' } },
+      {},
+      () => {}
+    )
+  );
+  await flush();
+
+  assert.ok(!nativeCommands(fake).includes('start'));
+  const proxy = await proxyState(fake);
+  assert.strictEqual(proxy.state, 'external');
 });
