@@ -1,0 +1,38 @@
+# Прокси Free YouTube 53 в Docker.
+#
+#   docker compose up -d --build     # собрать и запустить
+#   docker compose logs -f           # журнал
+#   docker compose down              # остановить
+#
+# Сертификаты (корневой ЦС и лист) лежат в томе proxy-certs. Чтобы браузер
+# доверял прокси, импортируйте оттуда ca.pem:
+#   docker compose cp proxy:/data/certs/ca.pem ./ca.pem
+services:
+  proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: free-youtube-53-proxy:1.0.0
+    container_name: free-youtube-53
+    ports:
+      # Только loopback: прокси не должен быть доступен из локальной сети.
+      - "127.0.0.1:8443:8443"
+    environment:
+      YT_PROXY_LISTEN_HOST: 0.0.0.0
+      YT_PROXY_INTERNAL_HOST: 127.0.0.1
+      # Логин и пароль для браузера, если прокси смотрит в сеть:
+      # YT_PROXY_AUTH: "user:password"
+      # Релей Telegram, если DC недоступны напрямую:
+      # YT_PROXY_TELEGRAM_RELAY: "ip1,ip2"
+    volumes:
+      - proxy-certs:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket,sys; s=socket.socket(); s.settimeout(3); sys.exit(0 if s.connect_ex(('127.0.0.1', 8443)) == 0 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+    restart: unless-stopped
+
+volumes:
+  proxy-certs:

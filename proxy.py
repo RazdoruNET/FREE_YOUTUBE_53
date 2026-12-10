@@ -35,6 +35,9 @@ CERTS_DIR = os.environ.get('YT_PROXY_CERTS_DIR') or os.path.join(
 )
 # Адрес и порты можно переопределить: на VPS релей должен слушать 0.0.0.0.
 LISTEN_HOST = os.environ.get('YT_PROXY_LISTEN_HOST', '127.0.0.1')
+# Внутренний TLS-порт нужен только самому прокси. В контейнере его можно
+# оставить на loopback, хотя наружу открыт 0.0.0.0.
+INTERNAL_HOST = os.environ.get('YT_PROXY_INTERNAL_HOST') or LISTEN_HOST
 PROXY_PORT = int(os.environ.get('YT_PROXY_PORT', '8443'))        # Порт для настроек браузера/curl
 INTERNAL_TLS_PORT = int(os.environ.get('YT_PROXY_INTERNAL_PORT', '8444')) # Внутренний порт для безопасного хендшейка
 UPSTREAM_SNI = 'google.com'
@@ -988,7 +991,7 @@ async def handle_connect_request(reader: asyncio.StreamReader, writer: asyncio.S
         if is_mitm:
             log.info(f"🎯 Направление трафика на MITM (внутренний TLS): {target_host}:{target_port}")
             try:
-                upstream_reader, upstream_writer = await asyncio.open_connection(LISTEN_HOST, INTERNAL_TLS_PORT)
+                upstream_reader, upstream_writer = await asyncio.open_connection(INTERNAL_HOST, INTERNAL_TLS_PORT)
             except Exception as e:
                 log.error(f"❌ Не удалось связаться с внутренним TLS сервером: {e}")
                 writer.write(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
@@ -1329,7 +1332,7 @@ async def main():
 
         # 2. Запускаем внутренний TLS сервер
         tls_server = await asyncio.start_server(
-            handle_tls_client, LISTEN_HOST, INTERNAL_TLS_PORT, ssl=ssl_ctx
+            handle_tls_client, INTERNAL_HOST, INTERNAL_TLS_PORT, ssl=ssl_ctx
         )
 
     # 3. Запускаем внешний CONNECT прокси сервер
@@ -1346,7 +1349,7 @@ async def main():
             await proxy_server.serve_forever()
         return 0
 
-    log.info(f"   -> Внутренний TLS обработчик: {LISTEN_HOST}:{INTERNAL_TLS_PORT}")
+    log.info(f"   -> Внутренний TLS обработчик: {INTERNAL_HOST}:{INTERNAL_TLS_PORT}")
 
     async with tls_server, proxy_server:
         await asyncio.gather(

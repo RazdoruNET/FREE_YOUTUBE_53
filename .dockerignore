@@ -1,0 +1,15 @@
+.git
+.gitignore
+.github
+.venv
+__pycache__
+*.py[cod]
+certs
+node_modules
+browser-extension
+cloudflare
+desktop
+desktop_entry.py
+vscode-extension
+connect.min.js
+*.md
