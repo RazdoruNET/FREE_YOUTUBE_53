@@ -37,7 +37,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python -m unittest desktop.test_native_host desktop.test_entry 2>&1 | tee test.log
+          python -m unittest desktop.test_native_host desktop.test_entry desktop.test_systemproxy test_proxy_local 2>&1 | tee test.log
       - name: Диагностика
         if: failure()
         shell: bash

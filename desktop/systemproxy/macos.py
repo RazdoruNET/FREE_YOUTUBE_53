@@ -25,6 +25,22 @@ OSASCRIPT = '/usr/bin/osascript'
 # при отказе пакет команд повторяется одним вызовом через osascript.
 _PERMISSION_MARKERS = ('administrator', 'permission', 'not permitted', 'operation not permitted')
 
+# Локальные и частные адреса не должны идти через прокси: иначе браузер шлёт
+# запросы вроде http://192.168.0.10:3000 на прокси и получает ошибку вместо
+# ответа локального сервера. Записи добавляются к уже существующим исключениям
+# пользователя и возвращаются как были при выключении.
+LOCAL_BYPASS = (
+    'localhost',
+    '127.0.0.1',
+    '127.0.0.0/8',
+    '::1',
+    '*.local',
+    '169.254.0.0/16',
+    '10.0.0.0/8',
+    '172.16.0.0/12',
+    '192.168.0.0/16',
+)
+
 
 class MacOSSystemProxy(SystemProxy):
     name = 'macOS (networksetup)'
@@ -62,7 +78,20 @@ class MacOSSystemProxy(SystemProxy):
                 # PAC перекрывает ручные настройки — на время работы выключаем.
                 ('-setautoproxystate', service, 'off'),
             ]
+            bypass = self._with_local_bypass(self._read_bypass(service))
+            commands.append(('-setproxybypassdomains', service, *bypass))
         self._apply(commands)
+
+    @staticmethod
+    def _with_local_bypass(domains: list) -> list:
+        """Дополняет исключения пользователя локальными адресами без дублей."""
+        merged = list(domains)
+        known = {item.lower() for item in merged}
+        for item in LOCAL_BYPASS:
+            if item.lower() not in known:
+                merged.append(item)
+                known.add(item.lower())
+        return merged
 
     def restore(self, snapshot: list) -> None:
         """Возвращает настройки из снимка, трогая только отличающиеся поля."""

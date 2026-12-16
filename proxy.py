@@ -515,6 +515,29 @@ def is_mitm_host(host: str) -> bool:
     return False
 
 
+LOCAL_HOST_SUFFIXES = ('.local', '.localhost', '.lan', '.home.arpa')
+
+
+def is_local_host(host: str) -> bool:
+    """Хост указывает на этот компьютер или локальную сеть."""
+    host = host.strip().strip('[]').lower().rstrip('.')
+    if not host:
+        return False
+    if host == 'localhost' or host.endswith(LOCAL_HOST_SUFFIXES):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        # Односоставные имена (nas, printer) резолвятся только локально.
+        return '.' not in host
+    return (
+        address.is_loopback
+        or address.is_private
+        or address.is_link_local
+        or address.is_unspecified
+    )
+
+
 def env_flag(name: str, default: bool) -> bool:
     """Флаг из окружения: пусто — default, иначе 0/1, true/false, yes/no, on/off."""
     raw = os.environ.get(name, '').strip().lower()
@@ -937,6 +960,121 @@ async def open_tunnel(host: str, port: int):
     return await open_direct(host, port)
 
 
+async def _open_local(host: str, port: int):
+    """Прямое соединение с локальным хостом без DoH, релея и MITM."""
+    return await asyncio.wait_for(
+        asyncio.open_connection(host, port), timeout=CONNECT_TIMEOUT)
+
+
+async def handle_http_request(initial_line: bytes, reader: asyncio.StreamReader,
+                              writer: asyncio.StreamWriter):
+    """Пробрасывает обычный HTTP-запрос (без CONNECT) напрямую в цель.
+
+    Браузер шлёт так все http://-адреса, в том числе локальные. Расшифровывать
+    и гонять их через релей нечего: запрос передаётся как есть.
+    """
+    upstream_writer = None
+    try:
+        line = initial_line.decode('latin-1').strip()
+        parts = line.split()
+        if len(parts) < 3:
+            writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+            await writer.drain()
+            return
+        method, target, version = parts[0], parts[1], parts[2]
+
+        headers = []
+        host_header = ''
+        proxy_auth = ''
+        while True:
+            header_line = await reader.readuntil(b'\r\n')
+            if header_line == b'\r\n':
+                break
+            name, _, value = header_line.decode('latin-1').partition(':')
+            lower = name.strip().lower()
+            if lower == 'proxy-authorization':
+                proxy_auth = value.strip()
+                continue
+            if lower in ('proxy-connection', 'connection'):
+                continue
+            if lower == 'host':
+                host_header = value.strip()
+            headers.append(header_line)
+
+        parsed = urllib.parse.urlsplit(target)
+        if parsed.scheme or parsed.netloc:
+            if parsed.scheme.lower() != 'http' or not parsed.hostname:
+                writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+                await writer.drain()
+                return
+            host = parsed.hostname
+            try:
+                port = parsed.port or 80
+            except ValueError:
+                writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+                await writer.drain()
+                return
+            path = urllib.parse.urlunsplit(('', '', parsed.path or '/', parsed.query, ''))
+        else:
+            if not host_header:
+                writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+                await writer.drain()
+                return
+            host, port = parse_host_port(host_header, default_port=80)
+            path = target if target.startswith('/') else '/' + target
+
+        if not connect_authorized(proxy_auth):
+            log.warning(f"🔒 HTTP без верного пароля: {host}:{port}")
+            writer.write(
+                b"HTTP/1.1 407 Proxy Authentication Required\r\n"
+                b'Proxy-Authenticate: Basic realm="yt-proxy"\r\n'
+                b"Content-Length: 0\r\n\r\n"
+            )
+            await writer.drain()
+            return
+
+        if not connect_target_allowed(host):
+            log.warning(f"🚫 HTTP в обход белого списка: {host}:{port}")
+            writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            await writer.drain()
+            return
+
+        try:
+            if is_local_host(host):
+                upstream_reader, upstream_writer = await _open_local(host, port)
+            else:
+                upstream_reader, upstream_writer = await open_direct(host, port)
+        except Exception as exc:
+            log.error(f"❌ HTTP {host}:{port}: {exc}")
+            writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+            await writer.drain()
+            return
+
+        head = [f'{method} {path} {version}\r\n'.encode('latin-1')]
+        if not host_header:
+            formatted_host = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
+            head.append(f'Host: {formatted_host}\r\n'.encode('latin-1'))
+        head.extend(headers)
+        head.append(b'Connection: close\r\n\r\n')
+        upstream_writer.write(b''.join(head))
+        await upstream_writer.drain()
+
+        await asyncio.gather(
+            pipe(reader, upstream_writer),
+            pipe(upstream_reader, writer),
+            return_exceptions=True,
+        )
+    except Exception as exc:
+        log.debug(f"HTTP handler error: {exc}")
+    finally:
+        if upstream_writer is not None:
+            try:
+                upstream_writer.close()
+            except Exception:
+                pass
+        writer.close()
+
+
 async def handle_connect_request(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
     """Принимает CONNECT от браузера. Если запрос идет к YouTube, перенаправляет поток на внутренний TLS лисенер (MITM). Иначе идет напрямую к хосту."""
     try:
@@ -944,8 +1082,7 @@ async def handle_connect_request(reader: asyncio.StreamReader, writer: asyncio.S
         line = initial_line.decode('latin-1').strip()
         
         if not line.startswith('CONNECT'):
-            writer.write(b"HTTP/1.1 400 Bad Request\r\n\r\n")
-            await writer.drain()
+            await handle_http_request(initial_line, reader, writer)
             return
 
         parts = line.split()
@@ -982,11 +1119,16 @@ async def handle_connect_request(reader: asyncio.StreamReader, writer: asyncio.S
             await writer.drain()
             return
 
+        # Локальные адреса обслуживаем напрямую: ни MITM, ни релей им не нужны.
+        local = is_local_host(target_host)
+
         # Домен, отданный релею, не перехватываем: SNI-swap нужен был для
         # обхода DPI по пути клиента, а релей ставит соединение со своей сети,
         # где имена резолвятся нормально. Перехват здесь только сломал бы TLS.
-        relayed = relay_target(target_host) is not None
-        is_mitm = mitm_enabled() and is_mitm_host(target_host) and not relayed
+        relayed = not local and relay_target(target_host) is not None
+        is_mitm = (
+            not local and mitm_enabled() and is_mitm_host(target_host) and not relayed
+        )
 
         if is_mitm:
             log.info(f"🎯 Направление трафика на MITM (внутренний TLS): {target_host}:{target_port}")
@@ -998,9 +1140,15 @@ async def handle_connect_request(reader: asyncio.StreamReader, writer: asyncio.S
                 await writer.drain()
                 return
         else:
-            log.info(f"🟢 Туннель (без MITM): {target_host}:{target_port}")
+            if local:
+                log.info(f"🏠 Локальный туннель напрямую: {target_host}:{target_port}")
+            else:
+                log.info(f"🟢 Туннель (без MITM): {target_host}:{target_port}")
             try:
-                upstream_reader, upstream_writer = await open_tunnel(target_host, target_port)
+                if local:
+                    upstream_reader, upstream_writer = await _open_local(target_host, target_port)
+                else:
+                    upstream_reader, upstream_writer = await open_tunnel(target_host, target_port)
             except Exception as e:
                 log.error(f"❌ {target_host}:{target_port}: {e}")
                 writer.write(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")

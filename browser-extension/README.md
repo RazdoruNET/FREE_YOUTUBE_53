@@ -136,7 +136,7 @@ Instagram, Facebook и TikTok идут обычным туннелем (TLS не
 
 ```bash
 npm test                                   # node --test: PAC, списки доменов, фон
-python3 -m unittest desktop.test_native_host desktop.test_entry   # native host, установщик, точка входа
+python3 -m unittest desktop.test_native_host desktop.test_entry desktop.test_systemproxy test_proxy_local   # native host, установщик, системный прокси, локальные соединения
 ```
 
 Проверено вживую: Chrome/Chromium (PAC применяется, `youtube.com` уходит в
