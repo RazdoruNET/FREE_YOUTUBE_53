@@ -12,7 +12,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          # macos-15 — стабильный arm64-раннер: macos-latest (macOS 26) стоит
+          # в длинной очереди, и задания с него снимаются по таймауту.
+          - os: macos-15
             artifact: macOS
           - os: windows-latest
             artifact: Windows
