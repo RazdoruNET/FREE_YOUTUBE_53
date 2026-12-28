@@ -131,9 +131,9 @@ sudo update-ca-certificates
 
 На выходе три архива и три распакованные папки в `browser-extension/dist/`:
 
-   * `free-youtube-53-chrome-1.0.3.zip` — Chrome/Chromium/Edge: `chrome://extensions` → «Режим разработчика» → «Загрузить распакованное расширение» → папка `dist/chrome`;
-   * `free-youtube-53-yandex-1.0.3.zip` — Яндекс Браузер: `browser://extensions` → «Режим разработчика» → «Загрузить распакованное расширение» → папка `dist/yandex`;
-   * `free-youtube-53-firefox-1.0.3.zip` — Firefox 140+: `about:debugging#/runtime/this-firefox` → «Загрузить временное дополнение…» → `dist/firefox/manifest.json` (временное живёт до перезапуска; для постоянной установки подпишите архив на addons.mozilla.org).
+   * `free-youtube-53-chrome-1.0.4.zip` — Chrome/Chromium/Edge: `chrome://extensions` → «Режим разработчика» → «Загрузить распакованное расширение» → папка `dist/chrome`;
+   * `free-youtube-53-yandex-1.0.4.zip` — Яндекс Браузер: `browser://extensions` → «Режим разработчика» → «Загрузить распакованное расширение» → папка `dist/yandex`;
+   * `free-youtube-53-firefox-1.0.4.zip` — Firefox 140+: `about:debugging#/runtime/this-firefox` → «Загрузить временное дополнение…» → `dist/firefox/manifest.json` (временное живёт до перезапуска; для постоянной установки подпишите архив на addons.mozilla.org).
 
 Включение в попапе поднимает и сам `proxy.py`, выключение — останавливает его. Расширению браузер запрещает запускать процессы, поэтому рядом нужно приложение Free YouTube 53: одно на macOS, Windows и Linux, без Python и без скриптов в терминале.
 
@@ -150,10 +150,10 @@ sudo update-ca-certificates
 
 | ОС | Файл | Запуск |
 | --- | --- | --- |
-| macOS (Apple Silicon) | `FREE YOUTUBE.app`, `free-youtube-53-1.0.3-macos-arm64.dmg` | перетащить в «Программы» и открыть |
-| macOS (Intel) | `FREE YOUTUBE.app`, `free-youtube-53-1.0.3-macos-x86_64.dmg` | то же самое |
-| Windows | `FreeYouTube53.exe`, `free-youtube-53-1.0.3-windows.zip` | запустить `.exe` |
-| Linux | `free-youtube-53`, `free-youtube-53-1.0.3-linux.tar.gz` | распаковать и запустить |
+| macOS (Apple Silicon) | `FREE YOUTUBE.app`, `free-youtube-53-1.0.4-macos-arm64.dmg` | перетащить в «Программы» и открыть |
+| macOS (Intel) | `FREE YOUTUBE.app`, `free-youtube-53-1.0.4-macos-x86_64.dmg` | то же самое |
+| Windows | `FreeYouTube53.exe`, `free-youtube-53-1.0.4-windows.zip` | запустить `.exe` |
+| Linux | `free-youtube-53`, `free-youtube-53-1.0.4-linux.tar.gz` | распаковать и запустить |
 
 PyInstaller не кросс-компилирует: собирайте на целевой ОС. Готовые сборки для всех трёх ОС лежат в репозитории — `releases/<версия>/`; при пуше тега `v*` CI (`.github/workflows/build-app.yml`) пересобирает их и прикрепляет к GitHub Release.
 
@@ -267,6 +267,22 @@ python3 proxy.py --scan-telegram
   В `YT_PROXY_RELAY_DOMAINS` можно указывать IP и подсети (`149.154.160.0/20`): Telegram ходит не только на имена, но и на адреса дата-центров. Домен, отданный релею, не перехватывается MITM — SNI-swap нужен только на заблокированном пути клиента.
 
   Релей можно запереть с его стороны: `YT_PROXY_AUTH=user:pass` требует `Proxy-Authorization` (без него — 407), `YT_PROXY_CONNECT_ALLOW=instagram.com,...` разрешает туннели только к перечисленным доменам (иначе — 403), а `YT_PROXY_NO_MITM=1` полностью выключает перехват TLS — релею он не нужен. Пара к `YT_PROXY_AUTH` на клиенте — `YT_PROXY_RELAY_AUTH`.
+
+### Безопасный релей на своём сервере
+
+Готовый `relay/docker-compose.yml` поднимает релей только для себя и в закрытом виде: TLS не вскрывается (`YT_PROXY_NO_MITM=1`), без пароля и белого списка не стартует, а контейнер работает от непривилегированного пользователя с `read_only`, `cap_drop: ALL`, `no-new-privileges`, лимитами памяти/CPU/процессов.
+
+    export YT_PROXY_AUTH='user:длинный-пароль'
+    export YT_PROXY_CONNECT_ALLOW='telegram.org,149.154.160.0/20,91.108.56.0/22'
+    export YT_RELAY_BIND='10.88.0.1'        # адрес WireGuard/приватной сети
+    docker compose -f relay/docker-compose.yml up -d --build
+
+Правила, без которых релей становится уязвимостью:
+
+* публиковать порт только на внутренний адрес (`YT_RELAY_BIND`), не на `0.0.0.0`, и закрывать его файрволом (UFW: разрешить порт только с адреса клиента/WireGuard-пира);
+* `YT_PROXY_AUTH` — длинный случайный пароль, `YT_PROXY_CONNECT_ALLOW` — только нужные домены и подсети, а не весь интернет;
+* `YT_PROXY_NO_MITM=1` — релей видит только `CONNECT host:443` и не хранит сертификаты;
+* клиентский прокси подключается к релею по шифрованному каналу (SSH-туннель/`ssh -L` или WireGuard), а не открытым `http://` по публичному IP.
 
 Диагностика показывает, что вернул системный DNS и DoH и какой адрес отдал HTTP:
 
