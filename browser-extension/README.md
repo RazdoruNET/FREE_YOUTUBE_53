@@ -15,9 +15,9 @@ npm run build      # node build.mjs
 
 | Каталог | Файл | Куда |
 | --- | --- | --- |
-| `dist/chrome/` | `free-youtube-53-chrome-1.0.1.zip` | Chrome, Chromium, Edge, Opera |
-| `dist/yandex/` | `free-youtube-53-yandex-1.0.1.zip` | Яндекс Браузер |
-| `dist/firefox/` | `free-youtube-53-firefox-1.0.1.zip` | Firefox 140+ |
+| `dist/chrome/` | `free-youtube-53-chrome-1.0.2.zip` | Chrome, Chromium, Edge, Opera |
+| `dist/yandex/` | `free-youtube-53-yandex-1.0.2.zip` | Яндекс Браузер |
+| `dist/firefox/` | `free-youtube-53-firefox-1.0.2.zip` | Firefox 140+ |
 
 Готовые сборки закоммичены в `dist/` (распакованные каталоги и zip-архивы) — расширение
 можно установить без Node.js. `npm run build` нужен только чтобы обновить их после правок
@@ -76,7 +76,7 @@ python3 -m desktop.native_messaging uninstall
 
 1. `chrome://extensions` → включить «Режим разработчика».
 2. «Загрузить распакованное расширение» → выбрать `dist/chrome`.
-3. Или распаковать `free-youtube-53-chrome-1.0.1.zip` и указать эту папку.
+3. Или распаковать `free-youtube-53-chrome-1.0.2.zip` и указать эту папку.
 
 **Яндекс Браузер**
 
@@ -89,7 +89,7 @@ python3 -m desktop.native_messaging uninstall
 2. Выбрать `dist/firefox/manifest.json`.
 
 Временное дополнение живёт до перезапуска браузера. Чтобы поставить насовсем, соберите
-`free-youtube-53-firefox-1.0.1.zip`, подпишите его на
+`free-youtube-53-firefox-1.0.2.zip`, подпишите его на
 [addons.mozilla.org](https://addons.mozilla.org/developers/) (бесплатно, без публикации —
 «On your own site») и установите полученный `.xpi`. В Firefox Developer Edition/Nightly
 подпись не нужна, если выключен `xpinstall.signatures.required`.

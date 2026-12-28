@@ -131,9 +131,9 @@ sudo update-ca-certificates
 
 На выходе три архива и три распакованные папки в `browser-extension/dist/`:
 
-   * `free-youtube-53-chrome-1.0.1.zip` — Chrome/Chromium/Edge: `chrome://extensions` → «Режим разработчика» → «Загрузить распакованное расширение» → папка `dist/chrome`;
-   * `free-youtube-53-yandex-1.0.1.zip` — Яндекс Браузер: `browser://extensions` → «Режим разработчика» → «Загрузить распакованное расширение» → папка `dist/yandex`;
-   * `free-youtube-53-firefox-1.0.1.zip` — Firefox 140+: `about:debugging#/runtime/this-firefox` → «Загрузить временное дополнение…» → `dist/firefox/manifest.json` (временное живёт до перезапуска; для постоянной установки подпишите архив на addons.mozilla.org).
+   * `free-youtube-53-chrome-1.0.2.zip` — Chrome/Chromium/Edge: `chrome://extensions` → «Режим разработчика» → «Загрузить распакованное расширение» → папка `dist/chrome`;
+   * `free-youtube-53-yandex-1.0.2.zip` — Яндекс Браузер: `browser://extensions` → «Режим разработчика» → «Загрузить распакованное расширение» → папка `dist/yandex`;
+   * `free-youtube-53-firefox-1.0.2.zip` — Firefox 140+: `about:debugging#/runtime/this-firefox` → «Загрузить временное дополнение…» → `dist/firefox/manifest.json` (временное живёт до перезапуска; для постоянной установки подпишите архив на addons.mozilla.org).
 
 Включение в попапе поднимает и сам `proxy.py`, выключение — останавливает его. Расширению браузер запрещает запускать процессы, поэтому рядом нужно приложение Free YouTube 53: одно на macOS, Windows и Linux, без Python и без скриптов в терминале.
 
@@ -150,10 +150,10 @@ sudo update-ca-certificates
 
 | ОС | Файл | Запуск |
 | --- | --- | --- |
-| macOS (Apple Silicon) | `FREE YOUTUBE.app`, `free-youtube-53-1.0.1-macos-arm64.dmg` | перетащить в «Программы» и открыть |
-| macOS (Intel) | `FREE YOUTUBE.app`, `free-youtube-53-1.0.1-macos-x86_64.dmg` | то же самое |
-| Windows | `FreeYouTube53.exe`, `free-youtube-53-1.0.1-windows.zip` | запустить `.exe` |
-| Linux | `free-youtube-53`, `free-youtube-53-1.0.1-linux.tar.gz` | распаковать и запустить |
+| macOS (Apple Silicon) | `FREE YOUTUBE.app`, `free-youtube-53-1.0.2-macos-arm64.dmg` | перетащить в «Программы» и открыть |
+| macOS (Intel) | `FREE YOUTUBE.app`, `free-youtube-53-1.0.2-macos-x86_64.dmg` | то же самое |
+| Windows | `FreeYouTube53.exe`, `free-youtube-53-1.0.2-windows.zip` | запустить `.exe` |
+| Linux | `free-youtube-53`, `free-youtube-53-1.0.2-linux.tar.gz` | распаковать и запустить |
 
 PyInstaller не кросс-компилирует: собирайте на целевой ОС. Готовые сборки для всех трёх ОС лежат в репозитории — `releases/<версия>/`; при пуше тега `v*` CI (`.github/workflows/build-app.yml`) пересобирает их и прикрепляет к GitHub Release.
 
