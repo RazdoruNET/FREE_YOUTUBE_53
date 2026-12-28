@@ -107,5 +107,54 @@ class ProxyLocalForwardingTest(unittest.TestCase):
             await echo_server.wait_closed()
 
 
+class YouTubeFallbackTest(unittest.TestCase):
+    """YouTube-хосты должны иметь запасные адреса Google Edge."""
+
+    def setUp(self):
+        patcher = mock.patch.object(proxy, '_google_edge_cache', (0.0, []))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_google_edge_ips_collected_from_stable_hosts(self):
+        resolved = {
+            'www.youtube.com': ['142.251.152.4'],
+            'youtube.com': ['142.251.154.4'],
+            'www.google.com': ['142.251.151.119'],
+            'i.ytimg.com': ['142.251.148.6'],
+        }
+        with mock.patch.object(proxy, '_system_resolve', side_effect=resolved.get):
+            ips = asyncio.run(proxy.google_edge_ips())
+
+        self.assertEqual(
+            ips, ['142.251.152.4', '142.251.154.4', '142.251.151.119', '142.251.148.6'])
+
+    def test_youtube_upstream_adds_edge_when_own_ip_is_not_edge(self):
+        own = ['173.194.31.104']
+
+        async def fake_resolve(host):
+            return own
+
+        with mock.patch.object(proxy, 'resolve_ips', side_effect=fake_resolve), \
+             mock.patch.object(proxy, 'google_edge_ips',
+                               new=mock.AsyncMock(return_value=['142.251.152.4'])):
+            ips = asyncio.run(proxy.youtube_upstream_ips(
+                'rr3---sn-ab5l6ny7.googlevideo.com'))
+
+        self.assertEqual(ips, ['173.194.31.104', '142.251.152.4'])
+
+    def test_youtube_upstream_keeps_own_ips_when_already_edge(self):
+        own = ['142.251.152.4', '142.251.154.4']
+
+        async def fake_resolve(host):
+            return own
+
+        with mock.patch.object(proxy, 'resolve_ips', side_effect=fake_resolve), \
+             mock.patch.object(proxy, 'google_edge_ips',
+                               new=mock.AsyncMock(return_value=['142.251.152.4'])):
+            ips = asyncio.run(proxy.youtube_upstream_ips('www.youtube.com'))
+
+        self.assertEqual(ips, own)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -391,6 +391,51 @@ async def resolve_ips(host: str) -> list:
     return ips
 
 
+async def google_edge_ips() -> list:
+    """Рабочие адреса Google Edge из стабильных Google-хостов (кэш на DNS_CACHE_TTL)."""
+    global _google_edge_cache
+    stamp, cached = _google_edge_cache
+
+    if cached and time.time() - stamp <= DNS_CACHE_TTL:
+        return list(cached)
+
+    found = []
+    for host in GOOGLE_EDGE_HOSTS:
+        ips = _usable_ips(await asyncio.to_thread(_system_resolve, host))
+        if not ips and env_flag('YT_PROXY_DOH', True):
+            ips = _usable_ips(await asyncio.to_thread(_doh_resolve, host))
+        for ip in ips:
+            if ip not in found:
+                found.append(ip)
+
+    if found:
+        _google_edge_cache = (time.time(), found)
+        log.info(f'🌍 Адреса Google Edge для YouTube: {", ".join(found[:8])}')
+
+    return list(found)
+
+
+def _interleave(first: list, second: list) -> list:
+    """Чередует два списка, чтобы запасные адреса попали уже в первую гонку."""
+    result = []
+    for i in range(max(len(first), len(second))):
+        for items in (first, second):
+            if i < len(items) and items[i] not in result:
+                result.append(items[i])
+    return result
+
+
+async def youtube_upstream_ips(host: str) -> list:
+    """Кандидаты апстрима для YouTube: DNS хоста + запасные адреса Google Edge."""
+    own = await resolve_ips(host)
+    edge = await google_edge_ips()
+
+    if not any(ip in edge for ip in own):
+        return _interleave(own, edge)
+
+    return own
+
+
 def parse_host_port(target: str, default_port: int = 443) -> tuple:
     """Разбирает "host:port" из строки CONNECT, включая "[IPv6]:port"."""
     target = target.strip()
@@ -437,6 +482,18 @@ YOUTUBE_DOMAINS = [
     'yt.be',
     'youtube.googleapis.com',
 ]
+# Google Edge (GFE) обслуживает все свои хосты по заголовку Host, а SNI при
+# этом игнорирует. Поэтому для YouTube-хостов годится любой доступный адрес GFE:
+# DNS конкретного googlevideo-хоста может указывать на заблокированный
+# провайдером edge (например, 173.194.x), и тогда видео не грузится. Адреса
+# этих стабильных хостов — запасной пул рабочих фронтов.
+GOOGLE_EDGE_HOSTS = (
+    'www.youtube.com',
+    'youtube.com',
+    'www.google.com',
+    'i.ytimg.com',
+)
+_google_edge_cache = (0.0, [])
 # Telegram: основной сайт живёт на том же nginx-хосте td.ru
 # (81.200.113.186), SNI DPI резал именно telegram.org.
 TELEGRAM_DOMAINS = [
@@ -861,16 +918,24 @@ async def open_via_socks5(relay: tuple, host: str, port: int, credentials: str =
         raise
 
 
-async def _race_connect(candidates: list):
+async def _race_connect(candidates: list, ssl_ctx=None, server_hostname=None):
     """Пробует адреса одновременно: побеждает первый, кто ответил.
 
     Часть SYN провайдер просто теряет, поэтому последовательный перебор
     упирался в таймаут на каждом заблэкхоленном адресе. Гонка убирает эту
     задержку: успевает тот адрес, где пакет всё-таки прошёл.
+
+    С ssl_ctx соединение поднимает TLS сразу — так гонка работает и для
+    MITM-апстрима (SNI-Swap), где нужен ещё и рукопожатый TLS.
     """
     tasks = {
         asyncio.create_task(
-            asyncio.wait_for(asyncio.open_connection(ip, port), timeout=CONNECT_ATTEMPT_TIMEOUT)
+            asyncio.wait_for(
+                asyncio.open_connection(
+                    ip, port, ssl=ssl_ctx, server_hostname=server_hostname
+                ),
+                timeout=CONNECT_ATTEMPT_TIMEOUT,
+            )
         ): (ip, port)
         for ip, port in candidates[:CONNECT_RACE_LIMIT]
     }
@@ -1213,17 +1278,26 @@ async def handle_tls_client(reader: asyncio.StreamReader, writer: asyncio.Stream
 
         upstream_reader = upstream_writer = None
         last_error = None
-        for ip in await resolve_ips(clean_host):
-            log.info(f'🔀 SNI-Swap Tunnel: {clean_host} -> {ip} (SNI={sni})')
+        if host_in(clean_host, YOUTUBE_DOMAINS):
+            ips = await youtube_upstream_ips(clean_host)
+        else:
+            ips = await resolve_ips(clean_host)
+        candidates = [(ip, 443) for ip in ips]
+        for round_no in range(1, CONNECT_ROUNDS + 1):
+            log.info(
+                f'🔀 SNI-Swap Tunnel: {clean_host} -> '
+                f'{", ".join(ip for ip, _ in candidates[:CONNECT_RACE_LIMIT])} (SNI={sni})'
+            )
             try:
-                upstream_reader, upstream_writer = await asyncio.wait_for(
-                    asyncio.open_connection(ip, 443, ssl=ctx, server_hostname=sni),
-                    timeout=CONNECT_ATTEMPT_TIMEOUT
-                )
-                break
+                upstream_reader, upstream_writer = await _race_connect(candidates, ctx, sni)
             except Exception as exc:
                 last_error = exc
-                log.warning(f'⚠️ Апстрим {ip}:443 недоступен: {exc!r}')
+                upstream_reader = upstream_writer = None
+            if upstream_writer is not None:
+                break
+            if round_no < CONNECT_ROUNDS and len(candidates) > 1:
+                candidates = candidates[1:] + candidates[:1]
+                await asyncio.sleep(0.5)
         if upstream_writer is None:
             log.error(f"❌ Ошибка соединения с апстримом (handle_tls_client): {last_error!r}")
             writer.close()
