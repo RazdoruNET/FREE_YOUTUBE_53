@@ -107,40 +107,27 @@ class ProxyLocalForwardingTest(unittest.TestCase):
             await echo_server.wait_closed()
 
 
-class YoutubeMediaRelayTest(unittest.TestCase):
-    """Видео-хосты YouTube должны уходить в релей, чтобы обойти блокировку IP."""
+class DpiBypassTlsTest(unittest.TestCase):
+    """ClientHello для YouTube должен обходить DPI-блокировку версии record."""
 
-    def setUp(self):
-        env = {k: v for k, v in os.environ.items()
-               if not k.startswith('YT_PROXY_')}
-        patcher = mock.patch.dict(os.environ, env, clear=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+    def test_client_hello_record_version_patched(self):
+        client_hello = b'\x16\x03\x01\x00\x04abcd'
+        next_record = b'\x17\x03\x03\x00\x02xy'
+        patched = proxy._patch_client_hello_version(client_hello + next_record)
 
-    def test_media_hosts_detected(self):
-        for host in ('rr8---sn-gvnuxaxjvh-axq6.googlevideo.com',
-                     'rr1---sn-aj5goc-5x.c.youtube.com',
-                     'googlevideo.com'):
-            self.assertTrue(proxy.is_youtube_media_host(host), host)
-        for host in ('www.youtube.com', 'i.ytimg.com', 'example.org'):
-            self.assertFalse(proxy.is_youtube_media_host(host), host)
+        self.assertEqual(patched[:3], b'\x16\x03\x05')
+        self.assertEqual(patched[5:5 + len(client_hello) - 5], client_hello[5:])
+        self.assertEqual(patched[len(client_hello):], next_record)
 
-    def test_relay_target_routes_media_even_if_not_in_domain_list(self):
+    def test_non_handshake_data_untouched(self):
+        data = b'\x17\x03\x03\x00\x02hi'
+        self.assertEqual(proxy._patch_client_hello_version(data), data)
+
+    def test_relay_not_forced_for_youtube_media(self):
         with mock.patch.dict(os.environ, {
                 'YT_PROXY_RELAY': '127.0.0.1:18443',
                 'YT_PROXY_RELAY_DOMAINS': 'instagram.com'}):
-            target = proxy.relay_target('rr8---sn-x.googlevideo.com')
-
-        self.assertEqual(target, ('http', '127.0.0.1', 18443, ''))
-
-    def test_relay_target_skips_media_without_relay(self):
-        self.assertIsNone(proxy.relay_target('rr8---sn-x.googlevideo.com'))
-
-    def test_relay_target_does_not_relay_site_by_default(self):
-        with mock.patch.dict(os.environ, {
-                'YT_PROXY_RELAY': '127.0.0.1:18443',
-                'YT_PROXY_RELAY_DOMAINS': 'instagram.com'}):
-            self.assertIsNone(proxy.relay_target('www.youtube.com'))
+            self.assertIsNone(proxy.relay_target('rr8---sn-x.googlevideo.com'))
 
 
 class ProxySelfTest(unittest.TestCase):

@@ -437,18 +437,6 @@ YOUTUBE_DOMAINS = [
     'yt.be',
     'youtube.googleapis.com',
 ]
-# Видео YouTube отдают edge-хосты googlevideo.com и старые *.c.youtube.com.
-# Провайдер может блэкхолить их адреса по IP (TLS-рукопожатие не проходит),
-# поэтому такие хосты уходят в релей: TLS остаётся сквозным, MITM не нужен.
-YOUTUBE_MEDIA_DOMAINS = ('googlevideo.com', 'c.youtube.com')
-
-
-def is_youtube_media_host(host: str) -> bool:
-    """Хост отдаёт медиа YouTube: googlevideo.com или *.c.youtube.com."""
-    host = host.lower().rstrip('.')
-    return any(host == d or host.endswith('.' + d) for d in YOUTUBE_MEDIA_DOMAINS)
-
-
 # Telegram: основной сайт живёт на том же nginx-хосте td.ru
 # (81.200.113.186), SNI DPI резал именно telegram.org.
 TELEGRAM_DOMAINS = [
@@ -717,7 +705,7 @@ def relay_target(host: str):
 
     spec = relay_spec(RELAY_ENV)
 
-    if spec and (host_in(host, relay_domains()) or is_youtube_media_host(host)):
+    if spec and host_in(host, relay_domains()):
         return (*spec, relay_credentials(RELAY_AUTH_ENV))
 
     return None
@@ -887,7 +875,120 @@ async def open_via_socks5(relay: tuple, host: str, port: int, credentials: str =
         raise
 
 
-async def _race_connect(candidates: list, ssl_ctx=None, server_hostname=None):
+def _patch_client_hello_version(data: bytes, version: bytes = b'\x03\x05') -> bytes:
+    """Подменяет версию первого TLS-record ClientHello.
+
+    ТСПУ дропает рукопожатие к заблокированным адресам googlevideo, если первая
+    запись имеет привычную версию 0x0301-0x0304. Google же принимает ClientHello
+    с версией 0x0305, а последующие записи остаются стандартными.
+    """
+    if len(data) < 5 or data[0] != 22:
+        return data
+    record_len = 5 + int.from_bytes(data[3:5], 'big')
+    record = bytearray(data[:record_len])
+    record[1:3] = version
+    return bytes(record) + data[record_len:]
+
+
+class PatchedTLSStream:
+    """TLS поверх asyncio-потоков с пробитием DPI-блокировки ClientHello."""
+
+    def __init__(self, reader, writer, sslobj, in_bio, out_bio):
+        self._reader = reader
+        self._writer = writer
+        self._sslobj = sslobj
+        self._in_bio = in_bio
+        self._out_bio = out_bio
+        self._first_flush = True
+
+    def _flush(self):
+        data = self._out_bio.read()
+        if not data:
+            return
+        if self._first_flush:
+            self._first_flush = False
+            data = _patch_client_hello_version(data)
+        self._writer.write(data)
+
+    async def handshake(self):
+        while True:
+            try:
+                self._sslobj.do_handshake()
+                self._flush()
+                await self._writer.drain()
+                return
+            except ssl.SSLWantReadError:
+                self._flush()
+                await self._writer.drain()
+                data = await self._reader.read(65536)
+                if not data:
+                    raise ConnectionError('TLS: соединение закрыто во время рукопожатия')
+                self._in_bio.write(data)
+            except ssl.SSLWantWriteError:
+                self._flush()
+                await self._writer.drain()
+
+    async def read(self, n=-1):
+        while True:
+            try:
+                return self._sslobj.read(n)
+            except ssl.SSLWantReadError:
+                data = await self._reader.read(65536)
+                if not data:
+                    return b''
+                self._in_bio.write(data)
+            except (ssl.SSLZeroReturnError, ssl.SSLEOFError):
+                return b''
+
+    def write(self, data):
+        view = memoryview(data)
+        while view:
+            try:
+                written = self._sslobj.write(view)
+            except ssl.SSLWantWriteError:
+                self._flush()
+                continue
+            self._flush()
+            if written == 0:
+                break
+            view = view[written:]
+
+    async def drain(self):
+        await self._writer.drain()
+
+    def close(self):
+        try:
+            self._writer.close()
+        except Exception:
+            pass
+
+    async def wait_closed(self):
+        try:
+            await self._writer.wait_closed()
+        except Exception:
+            pass
+
+
+async def _open_tls_patched(ip: str, port: int, sni: str):
+    """TLS-соединение с подменённой версией первого record ClientHello."""
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    reader, writer = await asyncio.open_connection(ip, port)
+    try:
+        in_bio = ssl.MemoryBIO()
+        out_bio = ssl.MemoryBIO()
+        sslobj = ctx.wrap_bio(in_bio, out_bio, server_hostname=sni)
+        stream = PatchedTLSStream(reader, writer, sslobj, in_bio, out_bio)
+        await stream.handshake()
+        return stream, stream
+    except BaseException:
+        writer.close()
+        raise
+
+
+async def _race_connect(candidates: list, ssl_ctx=None, server_hostname=None,
+                        patch_client_hello=False):
     """Пробует адреса одновременно: побеждает первый, кто ответил.
 
     Часть SYN провайдер просто теряет, поэтому последовательный перебор
@@ -897,14 +998,16 @@ async def _race_connect(candidates: list, ssl_ctx=None, server_hostname=None):
     С ssl_ctx соединение поднимает TLS сразу — так гонка работает и для
     MITM-апстрима (SNI-Swap), где нужен ещё и рукопожатый TLS.
     """
+    def connect(ip, port):
+        if ssl_ctx is not None and patch_client_hello:
+            return _open_tls_patched(ip, port, server_hostname)
+        return asyncio.open_connection(
+            ip, port, ssl=ssl_ctx, server_hostname=server_hostname
+        )
+
     tasks = {
         asyncio.create_task(
-            asyncio.wait_for(
-                asyncio.open_connection(
-                    ip, port, ssl=ssl_ctx, server_hostname=server_hostname
-                ),
-                timeout=CONNECT_ATTEMPT_TIMEOUT,
-            )
+            asyncio.wait_for(connect(ip, port), timeout=CONNECT_ATTEMPT_TIMEOUT)
         ): (ip, port)
         for ip, port in candidates[:CONNECT_RACE_LIMIT]
     }
@@ -1272,13 +1375,15 @@ async def handle_tls_client(reader: asyncio.StreamReader, writer: asyncio.Stream
         last_error = None
         ips = await resolve_ips(clean_host)
         candidates = [(ip, 443) for ip in ips]
+        patch_client_hello = host_in(clean_host, YOUTUBE_DOMAINS)
         for round_no in range(1, CONNECT_ROUNDS + 1):
             log.info(
                 f'🔀 SNI-Swap Tunnel: {clean_host} -> '
                 f'{", ".join(ip for ip, _ in candidates[:CONNECT_RACE_LIMIT])} (SNI={sni})'
             )
             try:
-                upstream_reader, upstream_writer = await _race_connect(candidates, ctx, sni)
+                upstream_reader, upstream_writer = await _race_connect(
+                    candidates, ctx, sni, patch_client_hello=patch_client_hello)
             except Exception as exc:
                 last_error = exc
                 upstream_reader = upstream_writer = None
