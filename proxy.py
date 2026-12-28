@@ -391,51 +391,6 @@ async def resolve_ips(host: str) -> list:
     return ips
 
 
-async def google_edge_ips() -> list:
-    """Рабочие адреса Google Edge из стабильных Google-хостов (кэш на DNS_CACHE_TTL)."""
-    global _google_edge_cache
-    stamp, cached = _google_edge_cache
-
-    if cached and time.time() - stamp <= DNS_CACHE_TTL:
-        return list(cached)
-
-    found = []
-    for host in GOOGLE_EDGE_HOSTS:
-        ips = _usable_ips(await asyncio.to_thread(_system_resolve, host))
-        if not ips and env_flag('YT_PROXY_DOH', True):
-            ips = _usable_ips(await asyncio.to_thread(_doh_resolve, host))
-        for ip in ips:
-            if ip not in found:
-                found.append(ip)
-
-    if found:
-        _google_edge_cache = (time.time(), found)
-        log.info(f'🌍 Адреса Google Edge для YouTube: {", ".join(found[:8])}')
-
-    return list(found)
-
-
-def _interleave(first: list, second: list) -> list:
-    """Чередует два списка, чтобы запасные адреса попали уже в первую гонку."""
-    result = []
-    for i in range(max(len(first), len(second))):
-        for items in (first, second):
-            if i < len(items) and items[i] not in result:
-                result.append(items[i])
-    return result
-
-
-async def youtube_upstream_ips(host: str) -> list:
-    """Кандидаты апстрима для YouTube: DNS хоста + запасные адреса Google Edge."""
-    own = await resolve_ips(host)
-    edge = await google_edge_ips()
-
-    if not any(ip in edge for ip in own):
-        return _interleave(own, edge)
-
-    return own
-
-
 def parse_host_port(target: str, default_port: int = 443) -> tuple:
     """Разбирает "host:port" из строки CONNECT, включая "[IPv6]:port"."""
     target = target.strip()
@@ -482,18 +437,18 @@ YOUTUBE_DOMAINS = [
     'yt.be',
     'youtube.googleapis.com',
 ]
-# Google Edge (GFE) обслуживает все свои хосты по заголовку Host, а SNI при
-# этом игнорирует. Поэтому для YouTube-хостов годится любой доступный адрес GFE:
-# DNS конкретного googlevideo-хоста может указывать на заблокированный
-# провайдером edge (например, 173.194.x), и тогда видео не грузится. Адреса
-# этих стабильных хостов — запасной пул рабочих фронтов.
-GOOGLE_EDGE_HOSTS = (
-    'www.youtube.com',
-    'youtube.com',
-    'www.google.com',
-    'i.ytimg.com',
-)
-_google_edge_cache = (0.0, [])
+# Видео YouTube отдают edge-хосты googlevideo.com и старые *.c.youtube.com.
+# Провайдер может блэкхолить их адреса по IP (TLS-рукопожатие не проходит),
+# поэтому такие хосты уходят в релей: TLS остаётся сквозным, MITM не нужен.
+YOUTUBE_MEDIA_DOMAINS = ('googlevideo.com', 'c.youtube.com')
+
+
+def is_youtube_media_host(host: str) -> bool:
+    """Хост отдаёт медиа YouTube: googlevideo.com или *.c.youtube.com."""
+    host = host.lower().rstrip('.')
+    return any(host == d or host.endswith('.' + d) for d in YOUTUBE_MEDIA_DOMAINS)
+
+
 # Telegram: основной сайт живёт на том же nginx-хосте td.ru
 # (81.200.113.186), SNI DPI резал именно telegram.org.
 TELEGRAM_DOMAINS = [
@@ -593,6 +548,20 @@ def is_local_host(host: str) -> bool:
         or address.is_link_local
         or address.is_unspecified
     )
+
+
+def is_proxy_self(host: str, port: int) -> bool:
+    """Запрос адресован самому прокси (например, проверка порта из расширения)."""
+    if port != PROXY_PORT:
+        return False
+    host = host.strip().strip('[]').lower().rstrip('.')
+    if host == 'localhost' or host == LISTEN_HOST.lower().rstrip('.'):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
 
 
 def env_flag(name: str, default: bool) -> bool:
@@ -748,7 +717,7 @@ def relay_target(host: str):
 
     spec = relay_spec(RELAY_ENV)
 
-    if spec and host_in(host, relay_domains()):
+    if spec and (host_in(host, relay_domains()) or is_youtube_media_host(host)):
         return (*spec, relay_credentials(RELAY_AUTH_ENV))
 
     return None
@@ -1104,6 +1073,17 @@ async def handle_http_request(initial_line: bytes, reader: asyncio.StreamReader,
             await writer.drain()
             return
 
+        if is_proxy_self(host, port):
+            # Иначе прокси соединился бы сам с собой и зациклил запрос.
+            body = b'Free YouTube 53 proxy is running\n'
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                b"Content-Length: " + str(len(body)).encode() + b"\r\n"
+                b"Connection: close\r\n\r\n" + body
+            )
+            await writer.drain()
+            return
+
         try:
             if is_local_host(host):
                 upstream_reader, upstream_writer = await _open_local(host, port)
@@ -1215,10 +1195,22 @@ async def handle_connect_request(reader: asyncio.StreamReader, writer: asyncio.S
                 else:
                     upstream_reader, upstream_writer = await open_tunnel(target_host, target_port)
             except Exception as e:
-                log.error(f"❌ {target_host}:{target_port}: {e}")
-                writer.write(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
-                await writer.drain()
-                return
+                if not local and mitm_enabled() and is_mitm_host(target_host):
+                    log.warning(
+                        f"⚠️ Туннель не поднял {target_host}:{target_port}: {e}; пробуем MITM")
+                    try:
+                        upstream_reader, upstream_writer = await asyncio.open_connection(
+                            INTERNAL_HOST, INTERNAL_TLS_PORT)
+                    except Exception as exc:
+                        log.error(f"❌ Не удалось связаться с внутренним TLS сервером: {exc}")
+                        writer.write(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+                        await writer.drain()
+                        return
+                else:
+                    log.error(f"❌ {target_host}:{target_port}: {e}")
+                    writer.write(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+                    await writer.drain()
+                    return
 
         # Сообщаем браузеру, что туннель построен
         writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -1278,10 +1270,7 @@ async def handle_tls_client(reader: asyncio.StreamReader, writer: asyncio.Stream
 
         upstream_reader = upstream_writer = None
         last_error = None
-        if host_in(clean_host, YOUTUBE_DOMAINS):
-            ips = await youtube_upstream_ips(clean_host)
-        else:
-            ips = await resolve_ips(clean_host)
+        ips = await resolve_ips(clean_host)
         candidates = [(ip, 443) for ip in ips]
         for round_no in range(1, CONNECT_ROUNDS + 1):
             log.info(

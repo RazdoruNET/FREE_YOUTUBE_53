@@ -107,53 +107,79 @@ class ProxyLocalForwardingTest(unittest.TestCase):
             await echo_server.wait_closed()
 
 
-class YouTubeFallbackTest(unittest.TestCase):
-    """YouTube-хосты должны иметь запасные адреса Google Edge."""
+class YoutubeMediaRelayTest(unittest.TestCase):
+    """Видео-хосты YouTube должны уходить в релей, чтобы обойти блокировку IP."""
 
     def setUp(self):
-        patcher = mock.patch.object(proxy, '_google_edge_cache', (0.0, []))
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith('YT_PROXY_')}
+        patcher = mock.patch.dict(os.environ, env, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_google_edge_ips_collected_from_stable_hosts(self):
-        resolved = {
-            'www.youtube.com': ['142.251.152.4'],
-            'youtube.com': ['142.251.154.4'],
-            'www.google.com': ['142.251.151.119'],
-            'i.ytimg.com': ['142.251.148.6'],
-        }
-        with mock.patch.object(proxy, '_system_resolve', side_effect=resolved.get):
-            ips = asyncio.run(proxy.google_edge_ips())
+    def test_media_hosts_detected(self):
+        for host in ('rr8---sn-gvnuxaxjvh-axq6.googlevideo.com',
+                     'rr1---sn-aj5goc-5x.c.youtube.com',
+                     'googlevideo.com'):
+            self.assertTrue(proxy.is_youtube_media_host(host), host)
+        for host in ('www.youtube.com', 'i.ytimg.com', 'example.org'):
+            self.assertFalse(proxy.is_youtube_media_host(host), host)
 
-        self.assertEqual(
-            ips, ['142.251.152.4', '142.251.154.4', '142.251.151.119', '142.251.148.6'])
+    def test_relay_target_routes_media_even_if_not_in_domain_list(self):
+        with mock.patch.dict(os.environ, {
+                'YT_PROXY_RELAY': '127.0.0.1:18443',
+                'YT_PROXY_RELAY_DOMAINS': 'instagram.com'}):
+            target = proxy.relay_target('rr8---sn-x.googlevideo.com')
 
-    def test_youtube_upstream_adds_edge_when_own_ip_is_not_edge(self):
-        own = ['173.194.31.104']
+        self.assertEqual(target, ('http', '127.0.0.1', 18443, ''))
 
-        async def fake_resolve(host):
-            return own
+    def test_relay_target_skips_media_without_relay(self):
+        self.assertIsNone(proxy.relay_target('rr8---sn-x.googlevideo.com'))
 
-        with mock.patch.object(proxy, 'resolve_ips', side_effect=fake_resolve), \
-             mock.patch.object(proxy, 'google_edge_ips',
-                               new=mock.AsyncMock(return_value=['142.251.152.4'])):
-            ips = asyncio.run(proxy.youtube_upstream_ips(
-                'rr3---sn-ab5l6ny7.googlevideo.com'))
+    def test_relay_target_does_not_relay_site_by_default(self):
+        with mock.patch.dict(os.environ, {
+                'YT_PROXY_RELAY': '127.0.0.1:18443',
+                'YT_PROXY_RELAY_DOMAINS': 'instagram.com'}):
+            self.assertIsNone(proxy.relay_target('www.youtube.com'))
 
-        self.assertEqual(ips, ['173.194.31.104', '142.251.152.4'])
 
-    def test_youtube_upstream_keeps_own_ips_when_already_edge(self):
-        own = ['142.251.152.4', '142.251.154.4']
+class ProxySelfTest(unittest.TestCase):
+    """Проверка порта из расширения не должна зацикливать прокси."""
 
-        async def fake_resolve(host):
-            return own
+    def test_self_detection(self):
+        with mock.patch.object(proxy, 'PROXY_PORT', 8443), \
+             mock.patch.object(proxy, 'LISTEN_HOST', '127.0.0.1'):
+            self.assertTrue(proxy.is_proxy_self('127.0.0.1', 8443))
+            self.assertTrue(proxy.is_proxy_self('localhost', 8443))
+            self.assertTrue(proxy.is_proxy_self('::1', 8443))
+            self.assertFalse(proxy.is_proxy_self('127.0.0.1', 9000))
+            self.assertFalse(proxy.is_proxy_self('example.com', 8443))
 
-        with mock.patch.object(proxy, 'resolve_ips', side_effect=fake_resolve), \
-             mock.patch.object(proxy, 'google_edge_ips',
-                               new=mock.AsyncMock(return_value=['142.251.152.4'])):
-            ips = asyncio.run(proxy.youtube_upstream_ips('www.youtube.com'))
+    def test_self_probe_returns_200_immediately(self):
+        asyncio.run(self._run_probe())
 
-        self.assertEqual(ips, own)
+    async def _run_probe(self):
+        proxy_server = await asyncio.start_server(
+            proxy.handle_connect_request, '127.0.0.1', 0)
+        proxy_port = proxy_server.sockets[0].getsockname()[1]
+        try:
+            with mock.patch.object(proxy, 'PROXY_PORT', proxy_port), \
+                 mock.patch.object(proxy, 'LISTEN_HOST', '127.0.0.1'):
+                reader, writer = await asyncio.open_connection('127.0.0.1', proxy_port)
+                writer.write((
+                    'GET http://127.0.0.1:{}/ HTTP/1.1\r\n'
+                    'Host: 127.0.0.1:{}\r\n\r\n'
+                ).format(proxy_port, proxy_port).encode('latin-1'))
+                await writer.drain()
+                response = await asyncio.wait_for(reader.read(), timeout=3)
+                writer.close()
+                await writer.wait_closed()
+        finally:
+            proxy_server.close()
+            await proxy_server.wait_closed()
+
+        self.assertIn(b'200 OK', response)
+        self.assertIn(b'proxy is running', response)
 
 
 if __name__ == '__main__':
