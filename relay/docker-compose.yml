@@ -15,6 +15,7 @@
 #   export YT_PROXY_CONNECT_ALLOW='...'
 #   export YT_PROXY_CONNECT_PORTS='443'
 #   export YT_PROXY_MAX_CONN_PER_IP='64'
+#   export YT_PROXY_MAX_CONN='512'
 #   export YT_PROXY_PROXY_PROTOCOL='1'
 #   export YT_RELAY_CERTS_DIR='/opt/yt-relay-tls'   # fullchain.pem + privkey.pem
 #   docker compose -f relay/docker-compose.yml up -d --build
@@ -40,6 +41,11 @@ services:
       YT_PROXY_CONNECT_PORTS: "${YT_PROXY_CONNECT_PORTS:-}"
       # Лимит одновременных соединений с одного IP.
       YT_PROXY_MAX_CONN_PER_IP: "${YT_PROXY_MAX_CONN_PER_IP:-0}"
+      # Общий предел одновременных CONNECT на весь релей (0 — без лимита):
+      # защищает от перебора IP, когда лимит на IP не спасает.
+      YT_PROXY_MAX_CONN: "${YT_PROXY_MAX_CONN:-0}"
+      # Сколько секунд ждать строку запроса и заголовки (защита от slowloris).
+      YT_PROXY_HEAD_TIMEOUT: "${YT_PROXY_HEAD_TIMEOUT:-15}"
       # Пароль необязателен: для приватного релея задайте, для публичного — пусто.
       YT_PROXY_AUTH: "${YT_PROXY_AUTH:-}"
       # За nginx stream: принимать PROXY-строку и считать лимиты по реальному IP.

@@ -91,6 +91,14 @@ NO_MITM_ENV = 'YT_PROXY_NO_MITM'
 # TLS-фронта (nginx пропускает TLS по SNI как есть).
 CONNECT_PORTS_ENV = 'YT_PROXY_CONNECT_PORTS'
 MAX_CONN_PER_IP_ENV = 'YT_PROXY_MAX_CONN_PER_IP'
+# Общий предел одновременных CONNECT на весь прокси: без него публичный релей
+# можно положить числом соединений с разных адресов (лимит на IP от этого не
+# спасает).
+MAX_TOTAL_CONN_ENV = 'YT_PROXY_MAX_CONN'
+# Сколько ждём строку запроса и его заголовки: иначе клиент, открывший сокет и
+# не приславший ни байта, держит слоты до бесконечности (slowloris).
+HEAD_TIMEOUT_ENV = 'YT_PROXY_HEAD_TIMEOUT'
+DEFAULT_HEAD_TIMEOUT = 15.0
 TLS_CERT_ENV = 'YT_PROXY_TLS_CERT'
 TLS_KEY_ENV = 'YT_PROXY_TLS_KEY'
 # nginx stream перед релеем шлёт PROXY-строку с настоящим IP клиента: без неё
@@ -380,14 +388,21 @@ async def resolve_ips(host: str) -> list:
 
     # Allowlist и релей проверяют имя, а не итоговый адрес: подменённый
     # системный DNS иначе увёл бы туннель на произвольный IP. Для них — только
-    # DoH; для обычных целей оставляем system+doh (разные резолверы Meta дают
-    # разные рабочие edge-адреса).
+    # DoH; если DoH недоступен, адресов нет (fail closed), а не откат на
+    # системный DNS. Для обычных целей оставляем system+doh (разные резолверы
+    # Meta дают разные рабочие edge-адреса).
     strict_target = bool(connect_allowlist()) or (
         relay_endpoint() is not None and host_in(host, relay_domains())
     )
 
     if strict_target:
-        resolved = doh or system
+        resolved = doh
+
+        if not resolved:
+            log.warning(
+                f'⛔ Нет адресов по DoH для {host}: allowlist не резолвим через '
+                f'системный DNS (проверьте сеть и YT_PROXY_DOH)'
+            )
     elif force_doh and doh:
         resolved = doh
     else:
@@ -399,7 +414,11 @@ async def resolve_ips(host: str) -> list:
     # Резервные адреса идут первыми: они появились не просто так — обычно это
     # единственный доступный edge сервиса, когда DNS-ответ заблэкхолен.
     ips = extras + [ip for ip in resolved if ip not in extras]
-    _cache_put(host, ips)
+
+    # Пустой ответ не кешируем: иначе временная недоступность DoH залипла бы
+    # на весь TTL и релей отказывал бы в разрешённых целях.
+    if ips:
+        _cache_put(host, ips)
 
     if extras:
         log.info(f'➕ Резервные адреса {host}: {", ".join(extras)}')
@@ -793,7 +812,30 @@ def max_conn_per_ip() -> int:
         return 0
 
 
+def max_total_conn() -> int:
+    """Общий лимит одновременных CONNECT из YT_PROXY_MAX_CONN (0 — нет)."""
+    raw = os.environ.get(MAX_TOTAL_CONN_ENV, '').strip()
+
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 0
+
+
+def head_timeout() -> float:
+    """Сколько ждём строку запроса и заголовки (YT_PROXY_HEAD_TIMEOUT)."""
+    raw = os.environ.get(HEAD_TIMEOUT_ENV, '').strip()
+
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_HEAD_TIMEOUT
+
+    return value if value > 0 else DEFAULT_HEAD_TIMEOUT
+
+
 _conn_per_ip = {}
+_total_conn = 0
 
 
 def proxy_protocol_enabled() -> bool:
@@ -1061,7 +1103,11 @@ class PatchedTLSStream:
 async def _open_tls_patched(ip: str, port: int, sni: str):
     """TLS-соединение с подменённой версией первого record ClientHello."""
     ctx = ssl.create_default_context()
-    ctx.check_hostname = False
+    # Подменяется только версия записи в ClientHello; SNI — настоящий (например,
+    # google.com), поэтому имя в сертификате апстрима обязано с ним сходиться.
+    # Без проверки имени любой валидный сертификат (хоть свой Let's Encrypt)
+    # прошёл бы проверку цепочки, и on-path атакующий подменил бы медиа и JS.
+    ctx.check_hostname = True
     ctx.verify_mode = ssl.CERT_REQUIRED
     reader, writer = await asyncio.open_connection(ip, port)
     try:
@@ -1213,7 +1259,8 @@ async def handle_http_request(initial_line: bytes, reader: asyncio.StreamReader,
         host_header = ''
         proxy_auth = ''
         while True:
-            header_line = await reader.readuntil(b'\r\n')
+            header_line = await asyncio.wait_for(
+                reader.readuntil(b'\r\n'), timeout=head_timeout())
             if header_line == b'\r\n':
                 break
             name, _, value = header_line.decode('latin-1').partition(':')
@@ -1320,31 +1367,43 @@ async def handle_http_request(initial_line: bytes, reader: asyncio.StreamReader,
 
 async def handle_connect_request(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
     """Принимает CONNECT от браузера. Если запрос идет к YouTube, перенаправляет поток на внутренний TLS лисенер (MITM). Иначе идет напрямую к хосту."""
+    global _total_conn
     peer_ip = _client_ip(writer)
     counted = False
+    total_counted = False
 
     try:
-        initial_line = await reader.readuntil(b'\r\n')
+        timeout = head_timeout()
+        initial_line = await asyncio.wait_for(
+            reader.readuntil(b'\r\n'), timeout=timeout)
         if proxy_protocol_enabled() and initial_line.startswith(b'PROXY '):
             source = _proxy_protocol_source(initial_line)
             if source:
                 peer_ip = source
-            initial_line = await reader.readuntil(b'\r\n')
+            initial_line = await asyncio.wait_for(
+                reader.readuntil(b'\r\n'), timeout=timeout)
 
         limit = max_conn_per_ip()
         if limit and peer_ip:
             current = _conn_per_ip.get(peer_ip, 0)
             if current >= limit:
                 log.warning(f"⛔ Лимит соединений с {peer_ip}: {limit}")
-                try:
-                    writer.write(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n")
-                    await writer.drain()
-                except Exception:
-                    pass
+                writer.write(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n")
+                await writer.drain()
                 writer.close()
                 return
             _conn_per_ip[peer_ip] = current + 1
             counted = True
+
+        total_limit = max_total_conn()
+        if total_limit and _total_conn >= total_limit:
+            log.warning(f"⛔ Общий лимит соединений: {total_limit}")
+            writer.write(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n")
+            await writer.drain()
+            writer.close()
+            return
+        _total_conn += 1
+        total_counted = True
 
         line = initial_line.decode('latin-1').strip()
         
@@ -1363,7 +1422,8 @@ async def handle_connect_request(reader: asyncio.StreamReader, writer: asyncio.S
         # Вычитываем заголовки CONNECT: нужен Proxy-Authorization для релея.
         proxy_auth = ''
         while True:
-            header_line = await reader.readuntil(b'\r\n')
+            header_line = await asyncio.wait_for(
+                reader.readuntil(b'\r\n'), timeout=timeout)
             if header_line == b'\r\n':
                 break
             name, _, value = header_line.decode('latin-1').partition(':')
@@ -1454,6 +1514,8 @@ async def handle_connect_request(reader: asyncio.StreamReader, writer: asyncio.S
     except Exception as e:
         log.debug(f"Connect handler error: {e}")
     finally:
+        if total_counted:
+            _total_conn = max(0, _total_conn - 1)
         if counted:
             left = _conn_per_ip.get(peer_ip, 1) - 1
             if left > 0:
@@ -1499,9 +1561,10 @@ async def handle_tls_client(reader: asyncio.StreamReader, writer: asyncio.Stream
 
         # Подключаемся к апстриму с корректным SNI для vhost-подбора nginx
         ctx = ssl.create_default_context()
-        # SNI подменён, поэтому имя не сверяем, но цепочку проверяем: иначе
+        # Имя сверяем с SNI (google.com/telegram.org/исходный хост): одной
+        # проверки цепочки мало — иначе годится любой валидный сертификат и
         # on-path атакующий подменит медиа и JS.
-        ctx.check_hostname = False
+        ctx.check_hostname = True
         ctx.verify_mode = ssl.CERT_REQUIRED
 
         upstream_reader = upstream_writer = None

@@ -299,6 +299,8 @@ python3 proxy.py --scan-telegram
 | `YT_PROXY_CONNECT_ALLOW` | белый список доменов, IP и подсетей; остальное — 403 (обязателен для публичного релея) |
 | `YT_PROXY_CONNECT_PORTS` | разрешённые порты CONNECT, например `443`; остальные — 403 |
 | `YT_PROXY_MAX_CONN_PER_IP` | лимит одновременных соединений с одного IP (например, `64`) |
+| `YT_PROXY_MAX_CONN` | общий предел одновременных CONNECT на весь релей (например, `512`): спасает, когда атакуют с многих IP |
+| `YT_PROXY_HEAD_TIMEOUT` | сколько секунд ждать строку запроса и заголовки (по умолчанию `15`): защита от slowloris |
 | `YT_PROXY_NO_MITM=1` | только CONNECT-туннели, TLS не вскрывается |
 | `YT_PROXY_TLS_CERT` / `YT_PROXY_TLS_KEY` | релей сам слушает TLS (сертификат и ключ) |
 | `YT_PROXY_PROXY_PROTOCOL=1` | принимать PROXY-строку от nginx stream и считать лимиты по реальному IP |
@@ -308,7 +310,7 @@ python3 proxy.py --scan-telegram
 
 * порт публикуется только через TLS-фронт (nginx stream на 443) либо на внутренний адрес (`YT_RELAY_BIND`), не голым HTTP на `0.0.0.0`;
 * `YT_PROXY_CONNECT_ALLOW` — только нужные домены и подсети (для публичного релея — домены групп и подсети DC Telegram), `YT_PROXY_CONNECT_PORTS=443`;
-* лимиты: `YT_PROXY_MAX_CONN_PER_IP`, ограничение скорости на nginx и по числу соединений с IP;
+* лимиты: `YT_PROXY_MAX_CONN_PER_IP`, `YT_PROXY_MAX_CONN`, `YT_PROXY_HEAD_TIMEOUT`, ограничение скорости на nginx и по числу соединений с IP;
 * `YT_PROXY_NO_MITM=1` — релей видит только `CONNECT host:443` и не хранит сертификаты;
 * при наличии пароля — только по TLS (`https://`) или через туннель, не открытым `http://` по публичному IP.
 

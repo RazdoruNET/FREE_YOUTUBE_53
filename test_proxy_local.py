@@ -183,10 +183,12 @@ class RelayTlsAndPolicyTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
         proxy._dns_cache.clear()
         proxy._conn_per_ip.clear()
+        proxy._total_conn = 0
 
     def tearDown(self):
         proxy._dns_cache.clear()
         proxy._conn_per_ip.clear()
+        proxy._total_conn = 0
 
     def test_parse_https_relay(self):
         self.assertEqual(proxy.parse_relay('https://relay.example'),
@@ -388,6 +390,119 @@ class RelayTlsAndPolicyTest(unittest.TestCase):
             echo_server.close()
             await proxy_server.wait_closed()
             await echo_server.wait_closed()
+
+    def test_allowlist_host_is_not_resolved_by_system_dns(self):
+        with mock.patch.object(proxy, '_system_resolve', return_value=['93.184.216.34']), \
+             mock.patch.object(proxy, '_doh_resolve', return_value=[]), \
+             mock.patch.object(proxy, 'connect_allowlist', return_value=['allowed.example']):
+            self.assertEqual(asyncio.run(proxy.resolve_ips('allowed.example')), [])
+
+    def test_allowlist_host_uses_doh_answer(self):
+        with mock.patch.object(proxy, '_system_resolve', return_value=['8.8.8.8']), \
+             mock.patch.object(proxy, '_doh_resolve', return_value=['1.1.1.1']), \
+             mock.patch.object(proxy, 'connect_allowlist', return_value=['allowed.example']):
+            self.assertEqual(
+                asyncio.run(proxy.resolve_ips('allowed.example')), ['1.1.1.1'])
+
+    def test_total_connection_limit(self):
+        asyncio.run(self._run_total_limit())
+
+    async def _run_total_limit(self):
+        async def echo(reader, writer):
+            try:
+                while True:
+                    data = await reader.read(1024)
+                    if not data:
+                        break
+                    writer.write(data)
+                    await writer.drain()
+            finally:
+                writer.close()
+
+        echo_server = await asyncio.start_server(echo, '127.0.0.1', 0)
+        echo_port = echo_server.sockets[0].getsockname()[1]
+        proxy_server = await asyncio.start_server(
+            proxy.handle_connect_request, '127.0.0.1', 0)
+        proxy_port = proxy_server.sockets[0].getsockname()[1]
+        connect = ('CONNECT 127.0.0.1:{} HTTP/1.1\r\n\r\n').format(echo_port).encode()
+        try:
+            with mock.patch.dict(os.environ, {'YT_PROXY_MAX_CONN': '1'}):
+                r1, w1 = await asyncio.open_connection('127.0.0.1', proxy_port)
+                w1.write(connect)
+                await w1.drain()
+                head1 = await asyncio.wait_for(r1.readuntil(b'\r\n\r\n'), timeout=5)
+                self.assertIn(b'200', head1.split(b'\r\n')[0])
+
+                r2, w2 = await asyncio.open_connection('127.0.0.1', proxy_port)
+                w2.write(connect)
+                await w2.drain()
+                head2 = await asyncio.wait_for(r2.readuntil(b'\r\n\r\n'), timeout=5)
+                self.assertIn(b'429', head2.split(b'\r\n')[0])
+
+                w1.close()
+                w2.close()
+                await w1.wait_closed()
+                await w2.wait_closed()
+        finally:
+            proxy_server.close()
+            echo_server.close()
+            await proxy_server.wait_closed()
+            await echo_server.wait_closed()
+
+    def test_head_timeout_closes_silent_client(self):
+        asyncio.run(self._run_head_timeout())
+
+    async def _run_head_timeout(self):
+        proxy_server = await asyncio.start_server(
+            proxy.handle_connect_request, '127.0.0.1', 0)
+        proxy_port = proxy_server.sockets[0].getsockname()[1]
+        try:
+            with mock.patch.dict(os.environ, {'YT_PROXY_HEAD_TIMEOUT': '0.3'}):
+                reader, writer = await asyncio.open_connection('127.0.0.1', proxy_port)
+                try:
+                    self.assertEqual(
+                        await asyncio.wait_for(reader.read(1), timeout=3), b'')
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+        finally:
+            proxy_server.close()
+            await proxy_server.wait_closed()
+
+    def test_patched_tls_upstream_checks_hostname(self):
+        asyncio.run(self._run_patched_tls_hostname())
+
+    async def _run_patched_tls_hostname(self):
+        tmp = tempfile.mkdtemp()
+        subprocess.run([
+            'openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+            '-keyout', os.path.join(tmp, 'key.pem'), '-out', os.path.join(tmp, 'cert.pem'),
+            '-days', '1', '-subj', '/CN=localhost',
+            '-addext', 'subjectAltName=DNS:localhost',
+        ], check=True, capture_output=True)
+        server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server_ctx.load_cert_chain(os.path.join(tmp, 'cert.pem'), os.path.join(tmp, 'key.pem'))
+
+        async def sink(reader, writer):
+            try:
+                await reader.read(16)
+            except Exception:
+                pass
+            finally:
+                writer.close()
+
+        server = await asyncio.start_server(sink, '127.0.0.1', 0, ssl=server_ctx)
+        port = server.sockets[0].getsockname()[1]
+        client_ctx = ssl.create_default_context(cafile=os.path.join(tmp, 'cert.pem'))
+        try:
+            with mock.patch.object(ssl, 'create_default_context', return_value=client_ctx):
+                _, writer = await proxy._open_tls_patched('127.0.0.1', port, 'localhost')
+                writer.close()
+                with self.assertRaises(ssl.SSLCertVerificationError):
+                    await proxy._open_tls_patched('127.0.0.1', port, 'other.example')
+        finally:
+            server.close()
+            await server.wait_closed()
 
     def test_broken_tls_cert_stops_relay(self):
         with mock.patch.object(proxy, 'mitm_enabled', return_value=False), \
