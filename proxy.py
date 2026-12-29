@@ -1100,14 +1100,58 @@ class PatchedTLSStream:
             pass
 
 
-async def _open_tls_patched(ip: str, port: int, sni: str):
+def _dnsname_match(pattern: str, hostname: str) -> bool:
+    """Совпадает ли имя из сертификата (возможен `*.example.com`) с хостом."""
+    pattern = pattern.lower().rstrip('.')
+    hostname = hostname.lower().rstrip('.')
+
+    if not pattern or not hostname:
+        return False
+
+    if pattern == hostname:
+        return True
+
+    if not pattern.startswith('*.'):
+        return False
+
+    suffix = pattern[1:]  # .example.com
+    if not hostname.endswith(suffix):
+        return False
+
+    label = hostname[:-len(suffix)]
+    return bool(label) and '.' not in label
+
+
+def verify_peer_hostname(tls_obj, hosts) -> None:
+    """Проверяет имя в сертификате апстрима по списку допустимых имён.
+
+    Нужна ручная проверка, когда SNI подменён: при SNI=google.com Google
+    отдаёт сертификат google.com для youtube/ytimg, но `*.googlevideo.com`
+    для медиа-хостов. Цепочка уже проверена контекстом (CERT_REQUIRED), здесь
+    только имя — иначе on-path атакующий подменил бы медиа и JS.
+    """
+    cert = tls_obj.getpeercert()
+
+    if not cert:
+        raise ssl.SSLCertVerificationError('апстрим не предъявил сертификат')
+
+    names = [value for kind, value in cert.get('subjectAltName', ()) if kind == 'DNS']
+
+    for host in hosts:
+        if host and any(_dnsname_match(pattern, host) for pattern in names):
+            return
+
+    raise ssl.SSLCertVerificationError(
+        "Hostname mismatch: certificate is not valid for '"
+        + "', '".join(host for host in hosts if host) + "'")
+
+
+async def _open_tls_patched(ip: str, port: int, sni: str, verify_host: str = ''):
     """TLS-соединение с подменённой версией первого record ClientHello."""
     ctx = ssl.create_default_context()
-    # Подменяется только версия записи в ClientHello; SNI — настоящий (например,
-    # google.com), поэтому имя в сертификате апстрима обязано с ним сходиться.
-    # Без проверки имени любой валидный сертификат (хоть свой Let's Encrypt)
-    # прошёл бы проверку цепочки, и on-path атакующий подменил бы медиа и JS.
-    ctx.check_hostname = True
+    # Цепочку проверяет контекст; имя — вручную после хендшейка, потому что
+    # при подменённом SNI сертификат может быть выписан на исходный хост.
+    ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_REQUIRED
     reader, writer = await asyncio.open_connection(ip, port)
     try:
@@ -1116,6 +1160,7 @@ async def _open_tls_patched(ip: str, port: int, sni: str):
         sslobj = ctx.wrap_bio(in_bio, out_bio, server_hostname=sni)
         stream = PatchedTLSStream(reader, writer, sslobj, in_bio, out_bio)
         await stream.handshake()
+        verify_peer_hostname(sslobj, (verify_host, sni))
         return stream, stream
     except BaseException:
         writer.close()
@@ -1123,7 +1168,7 @@ async def _open_tls_patched(ip: str, port: int, sni: str):
 
 
 async def _race_connect(candidates: list, ssl_ctx=None, server_hostname=None,
-                        patch_client_hello=False):
+                        patch_client_hello=False, verify_host=''):
     """Пробует адреса одновременно: побеждает первый, кто ответил.
 
     Часть SYN провайдер просто теряет, поэтому последовательный перебор
@@ -1135,7 +1180,7 @@ async def _race_connect(candidates: list, ssl_ctx=None, server_hostname=None,
     """
     def connect(ip, port):
         if ssl_ctx is not None and patch_client_hello:
-            return _open_tls_patched(ip, port, server_hostname)
+            return _open_tls_patched(ip, port, server_hostname, verify_host)
         return asyncio.open_connection(
             ip, port, ssl=ssl_ctx, server_hostname=server_hostname
         )
@@ -1578,8 +1623,12 @@ async def handle_tls_client(reader: asyncio.StreamReader, writer: asyncio.Stream
                 f'{", ".join(ip for ip, _ in candidates[:CONNECT_RACE_LIMIT])} (SNI={sni})'
             )
             try:
-                upstream_reader, upstream_writer = await _race_connect(
-                    candidates, ctx, sni, patch_client_hello=patch_client_hello)
+                raced = await _race_connect(
+                    candidates, ctx, sni, patch_client_hello=patch_client_hello,
+                    verify_host=clean_host)
+                if raced is None:
+                    raise ConnectionError('все адреса недоступны')
+                upstream_reader, upstream_writer = raced
             except Exception as exc:
                 last_error = exc
                 upstream_reader = upstream_writer = None

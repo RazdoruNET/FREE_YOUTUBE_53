@@ -504,6 +504,51 @@ class RelayTlsAndPolicyTest(unittest.TestCase):
             server.close()
             await server.wait_closed()
 
+    def test_patched_tls_accepts_cert_for_original_host(self):
+        """При SNI=google.com медиа-хост отдаёт сертификат на *.googlevideo.com."""
+        asyncio.run(self._run_patched_tls_original_host())
+
+    async def _run_patched_tls_original_host(self):
+        tmp = tempfile.mkdtemp()
+        subprocess.run([
+            'openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+            '-keyout', os.path.join(tmp, 'key.pem'), '-out', os.path.join(tmp, 'cert.pem'),
+            '-days', '1', '-subj', '/CN=*.googlevideo.com',
+            '-addext', 'subjectAltName=DNS:*.googlevideo.com',
+        ], check=True, capture_output=True)
+        server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server_ctx.load_cert_chain(os.path.join(tmp, 'cert.pem'), os.path.join(tmp, 'key.pem'))
+
+        async def sink(reader, writer):
+            try:
+                await reader.read(16)
+            except Exception:
+                pass
+            finally:
+                writer.close()
+
+        server = await asyncio.start_server(sink, '127.0.0.1', 0, ssl=server_ctx)
+        port = server.sockets[0].getsockname()[1]
+        client_ctx = ssl.create_default_context(cafile=os.path.join(tmp, 'cert.pem'))
+        try:
+            with mock.patch.object(ssl, 'create_default_context', return_value=client_ctx):
+                _, writer = await proxy._open_tls_patched(
+                    '127.0.0.1', port, 'google.com', verify_host='rr2.googlevideo.com')
+                writer.close()
+                with self.assertRaises(ssl.SSLCertVerificationError):
+                    await proxy._open_tls_patched(
+                        '127.0.0.1', port, 'google.com', verify_host='www.youtube.com')
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    def test_dnsname_match_wildcard_rules(self):
+        self.assertTrue(proxy._dnsname_match('*.googlevideo.com', 'rr2.googlevideo.com'))
+        self.assertTrue(proxy._dnsname_match('google.com', 'google.com'))
+        self.assertFalse(proxy._dnsname_match('*.googlevideo.com', 'a.b.googlevideo.com'))
+        self.assertFalse(proxy._dnsname_match('*.googlevideo.com', 'googlevideo.com'))
+        self.assertFalse(proxy._dnsname_match('googlevideo.com', 'rr2.googlevideo.com'))
+
     def test_broken_tls_cert_stops_relay(self):
         with mock.patch.object(proxy, 'mitm_enabled', return_value=False), \
              mock.patch.dict(os.environ, {
