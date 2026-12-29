@@ -696,6 +696,29 @@ def relay_credentials(env_name: str) -> str:
     return os.environ.get(env_name, '').strip()
 
 
+def relay_insecure_credentials() -> str:
+    """Адрес релея, куда пароль ушёл бы открытым HTTP (или пустая строка).
+
+    Пароль релея по `http://` виден любому на пути до узла: для чужих сетей
+    допустимы только `https://`, SOCKS5 через туннель или локальный релей.
+    """
+    pairs = (
+        (RELAY_ENV, RELAY_AUTH_ENV),
+        (GEMINI_RELAY_ENV, GEMINI_RELAY_AUTH_ENV),
+    )
+
+    for endpoint_env, auth_env in pairs:
+        spec = relay_spec(endpoint_env)
+        if spec is None or not relay_credentials(auth_env):
+            continue
+
+        kind, host, port = spec
+        if kind == 'http' and not is_local_host(host):
+            return f'{host}:{port}'
+
+    return ''
+
+
 def basic_auth_header(credentials: str) -> str:
     value = base64.b64encode(credentials.encode('utf-8')).decode('ascii')
     return f'Basic {value}'
@@ -1916,6 +1939,13 @@ async def main():
         handle_connect_request, LISTEN_HOST, PROXY_PORT, ssl=server_tls
     )
 
+    insecure = relay_insecure_credentials()
+    if insecure:
+        log.warning(
+            f"⚠️ Пароль релея уходит открытым HTTP до {insecure}: "
+            f"используйте https:// или туннель — пароль видит любой на пути"
+        )
+
     log.info(f"🚀 Прокси успешно запущен!")
     log.info(f"   -> Внешний порт для браузера: {LISTEN_HOST}:{PROXY_PORT}")
     if server_tls is not None:
@@ -2441,6 +2471,12 @@ def cli_check_relay(args: list) -> int:
         return 1
 
     kind, host, port = parse_relay(raw)
+
+    if auth and kind == 'http' and not is_local_host(host):
+        log.warning(
+            '⚠️ Пароль релея уходит открытым HTTP: используйте https:// или туннель'
+        )
+
     log.info(f'Проверка релея ({kind} {host}:{port})...')
     try:
         asyncio.run(_check_relay_connection((kind, host, port), auth))

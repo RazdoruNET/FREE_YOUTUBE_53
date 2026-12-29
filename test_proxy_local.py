@@ -549,6 +549,22 @@ class RelayTlsAndPolicyTest(unittest.TestCase):
         self.assertFalse(proxy._dnsname_match('*.googlevideo.com', 'googlevideo.com'))
         self.assertFalse(proxy._dnsname_match('googlevideo.com', 'rr2.googlevideo.com'))
 
+    def test_insecure_relay_credentials_detected(self):
+        with mock.patch.dict(os.environ, {
+                'YT_PROXY_RELAY': 'http://relay.example',
+                'YT_PROXY_RELAY_AUTH': 'user:pass'}):
+            self.assertEqual(proxy.relay_insecure_credentials(), 'relay.example:8443')
+        with mock.patch.dict(os.environ, {
+                'YT_PROXY_RELAY': 'https://relay.example',
+                'YT_PROXY_RELAY_AUTH': 'user:pass'}):
+            self.assertEqual(proxy.relay_insecure_credentials(), '')
+        with mock.patch.dict(os.environ, {
+                'YT_PROXY_RELAY': 'http://127.0.0.1:18443',
+                'YT_PROXY_RELAY_AUTH': 'user:pass'}):
+            self.assertEqual(proxy.relay_insecure_credentials(), '')
+        with mock.patch.dict(os.environ, {'YT_PROXY_RELAY': 'http://relay.example'}):
+            self.assertEqual(proxy.relay_insecure_credentials(), '')
+
     def test_broken_tls_cert_stops_relay(self):
         with mock.patch.object(proxy, 'mitm_enabled', return_value=False), \
              mock.patch.dict(os.environ, {

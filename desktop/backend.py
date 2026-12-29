@@ -101,7 +101,21 @@ def save_relay(relay) -> dict | None:
             pass
         return None
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(normalized, ensure_ascii=False) + '\n', encoding='utf-8')
+    data = json.dumps(normalized, ensure_ascii=False) + '\n'
+    # Создаём файл сразу с 0600 и подменяем атомарно: между write и chmod
+    # пароль успел бы полежать читаемым для других пользователей.
+    tmp = path.with_name(path.name + '.tmp')
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
     try:
         os.chmod(path, 0o600)
     except OSError:
