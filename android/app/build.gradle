@@ -1,0 +1,51 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'pro.dedbox.freeyoutube53'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'pro.dedbox.freeyoutube53'
+        minSdk 26
+        targetSdk 35
+        versionCode 2
+        versionName '1.1.0'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging true
+            keepDebugSymbols += ['**/*.so']
+        }
+    }
+
+    signingConfigs {
+        release {
+            if (System.getenv('FYT_KEYSTORE')) {
+                storeFile file(System.getenv('FYT_KEYSTORE'))
+                storePassword System.getenv('FYT_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('FYT_KEY_ALIAS')
+                keyPassword System.getenv('FYT_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled false
+            if (System.getenv('FYT_KEYSTORE')) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+}
