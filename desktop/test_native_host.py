@@ -315,7 +315,9 @@ class RelayConfigTest(unittest.TestCase):
         saved = native_host.backend.save_relay({
             'url': 'https://relay.example', 'auth': 'u:p'})
         self.assertEqual(saved['url'], 'https://relay.example')
-        self.assertEqual(oct(Path(self.tmp.name, 'relay.json').stat().st_mode & 0o777), '0o600')
+        # Windows не хранит POSIX-права: chmod там всегда даёт 0o666.
+        if os.name != 'nt':
+            self.assertEqual(oct(Path(self.tmp.name, 'relay.json').stat().st_mode & 0o777), '0o600')
 
         env = native_host.backend.proxy_env('127.0.0.1', 8443)
         self.assertEqual(env['YT_PROXY_RELAY'], 'https://relay.example')
