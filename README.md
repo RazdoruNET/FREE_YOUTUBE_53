@@ -131,9 +131,9 @@ sudo update-ca-certificates
 
 На выходе три архива и три распакованные папки в `browser-extension/dist/`:
 
-   * `free-youtube-53-chrome-1.0.4.zip` — Chrome/Chromium/Edge: `chrome://extensions` → «Режим разработчика» → «Загрузить распакованное расширение» → папка `dist/chrome`;
-   * `free-youtube-53-yandex-1.0.4.zip` — Яндекс Браузер: `browser://extensions` → «Режим разработчика» → «Загрузить распакованное расширение» → папка `dist/yandex`;
-   * `free-youtube-53-firefox-1.0.4.zip` — Firefox 140+: `about:debugging#/runtime/this-firefox` → «Загрузить временное дополнение…» → `dist/firefox/manifest.json` (временное живёт до перезапуска; для постоянной установки подпишите архив на addons.mozilla.org).
+   * `free-youtube-53-chrome-1.1.0.zip` — Chrome/Chromium/Edge: `chrome://extensions` → «Режим разработчика» → «Загрузить распакованное расширение» → папка `dist/chrome`;
+   * `free-youtube-53-yandex-1.1.0.zip` — Яндекс Браузер: `browser://extensions` → «Режим разработчика» → «Загрузить распакованное расширение» → папка `dist/yandex`;
+   * `free-youtube-53-firefox-1.1.0.zip` — Firefox 140+: `about:debugging#/runtime/this-firefox` → «Загрузить временное дополнение…» → `dist/firefox/manifest.json` (временное живёт до перезапуска; для постоянной установки подпишите архив на addons.mozilla.org).
 
 Включение в попапе поднимает и сам `proxy.py`, выключение — останавливает его. Расширению браузер запрещает запускать процессы, поэтому рядом нужно приложение Free YouTube 53: одно на macOS, Windows и Linux, без Python и без скриптов в терминале.
 
@@ -150,10 +150,10 @@ sudo update-ca-certificates
 
 | ОС | Файл | Запуск |
 | --- | --- | --- |
-| macOS (Apple Silicon) | `FREE YOUTUBE.app`, `free-youtube-53-1.0.4-macos-arm64.dmg` | перетащить в «Программы» и открыть |
-| macOS (Intel) | `FREE YOUTUBE.app`, `free-youtube-53-1.0.4-macos-x86_64.dmg` | то же самое |
-| Windows | `FreeYouTube53.exe`, `free-youtube-53-1.0.4-windows.zip` | запустить `.exe` |
-| Linux | `free-youtube-53`, `free-youtube-53-1.0.4-linux.tar.gz` | распаковать и запустить |
+| macOS (Apple Silicon) | `FREE YOUTUBE.app`, `free-youtube-53-1.1.0-macos-arm64.dmg` | перетащить в «Программы» и открыть |
+| macOS (Intel) | `FREE YOUTUBE.app`, `free-youtube-53-1.1.0-macos-x86_64.dmg` | то же самое |
+| Windows | `FreeYouTube53.exe`, `free-youtube-53-1.1.0-windows.zip` | запустить `.exe` |
+| Linux | `free-youtube-53`, `free-youtube-53-1.1.0-linux.tar.gz` | распаковать и запустить |
 
 PyInstaller не кросс-компилирует: собирайте на целевой ОС. Готовые сборки для всех трёх ОС лежат в репозитории — `releases/<версия>/`; при пуше тега `v*` CI (`.github/workflows/build-app.yml`) пересобирает их и прикрепляет к GitHub Release.
 
@@ -165,7 +165,7 @@ PyInstaller не кросс-компилирует: собирайте на це
 
 Пользователю достаточно один раз запустить приложение и загрузить расширение в браузер — больше ничего устанавливать не нужно.
 
-В попапе расширения: адрес прокси (по умолчанию `127.0.0.1:8443`), галочки по сервисам (YouTube, Telegram, Instagram, Facebook, TikTok, Gemini), свои домены, исключения и кнопка «Проверить». Пароль прокси (`YT_PROXY_AUTH`) в Chromium подставляется автоматически.
+В попапе расширения: адрес прокси (по умолчанию `127.0.0.1:8443`), галочки по сервисам (YouTube, Telegram, Instagram, Facebook, TikTok, Gemini), свои домены, исключения, поля «Релей» (адрес и логин/пароль) с кнопкой «Проверить релей» и кнопка «Проверить». Пароль прокси (`YT_PROXY_AUTH`) в Chromium подставляется автоматически.
 
 Сертификат: Chrome и Яндекс Браузер доверяют `certs/ca.pem` через системное хранилище (раздел про настройку доверия ниже), Firefox — только через собственное хранилище (Настройки → Приватность и защита → Сертификаты → Просмотр сертификатов → Центры сертификации → Импорт).
 
@@ -268,21 +268,49 @@ python3 proxy.py --scan-telegram
 
   Релей можно запереть с его стороны: `YT_PROXY_AUTH=user:pass` требует `Proxy-Authorization` (без него — 407), `YT_PROXY_CONNECT_ALLOW=instagram.com,...` разрешает туннели только к перечисленным доменам (иначе — 403), а `YT_PROXY_NO_MITM=1` полностью выключает перехват TLS — релею он не нужен. Пара к `YT_PROXY_AUTH` на клиенте — `YT_PROXY_RELAY_AUTH`.
 
+### Релей из приложения и расширения
+
+В попапе расширения есть поля **«Релей»**: адрес и (необязательно) логин/пароль. Если поле пустое, прокси ходит напрямую. Релей нужен для сервисов, которые провайдер блокирует по IP — прежде всего Telegram (YouTube работает напрямую через локальный обход DPI и релея не требует).
+
+* Адрес указывается со схемой: `https://relay.dedbox.pro` (TLS-релей на 443), `http://host:8443` или `socks5://host:1080`. Для `https://` сертификат релея проверяется.
+* Настройки сохраняются в `relay.json` в каталоге приложения и передаются прокси как `YT_PROXY_RELAY`, `YT_PROXY_RELAY_AUTH`; при смене релея запущенный прокси перезапускается.
+* Кнопка «Проверить релей» запускает `proxy.py --check-relay` и показывает результат: 200 — релей открывает туннель, 403 — цель не в белом списке, 407 — нужен логин/пароль.
+* Публичный релей проекта: `https://relay.dedbox.pro` — без логина и пароля, но пускает только домены из белого списка и только на 443, с лимитами по IP. Для своих нужд его можно указать в поле «Релей».
+* Свой релей можно поднять из `relay/docker-compose.yml` (см. ниже) или указать чужой HTTP/SOCKS-прокси.
+
+Диагностика из терминала:
+
+    python3 proxy.py --check-relay https://relay.dedbox.pro
+    YT_PROXY_RELAY='https://relay.dedbox.pro' python3 proxy.py
+
 ### Безопасный релей на своём сервере
 
-Готовый `relay/docker-compose.yml` поднимает релей только для себя и в закрытом виде: TLS не вскрывается (`YT_PROXY_NO_MITM=1`), без пароля и белого списка не стартует, а контейнер работает от непривилегированного пользователя с `read_only`, `cap_drop: ALL`, `no-new-privileges`, лимитами памяти/CPU/процессов.
+Готовый `relay/docker-compose.yml` поднимает релей в закрытом виде: TLS не вскрывается (`YT_PROXY_NO_MITM=1`), без белого списка не стартует, а контейнер работает от непривилегированного пользователя с `read_only`, `cap_drop: ALL`, `no-new-privileges`, лимитами памяти/CPU/процессов.
 
-    export YT_PROXY_AUTH='user:длинный-пароль'
     export YT_PROXY_CONNECT_ALLOW='telegram.org,149.154.160.0/20,91.108.56.0/22'
-    export YT_RELAY_BIND='10.88.0.1'        # адрес WireGuard/приватной сети
+    export YT_RELAY_BIND='10.88.0.1'        # адрес WireGuard/приватной сети (или 127.0.0.1 за nginx)
+    export YT_PROXY_AUTH='user:длинный-пароль'   # необязательно для приватного релея
     docker compose -f relay/docker-compose.yml up -d --build
+
+Переменные релея:
+
+| Переменная | Назначение |
+| --- | --- |
+| `YT_PROXY_CONNECT_ALLOW` | белый список доменов, IP и подсетей; остальное — 403 (обязателен для публичного релея) |
+| `YT_PROXY_CONNECT_PORTS` | разрешённые порты CONNECT, например `443`; остальные — 403 |
+| `YT_PROXY_MAX_CONN_PER_IP` | лимит одновременных соединений с одного IP (например, `64`) |
+| `YT_PROXY_NO_MITM=1` | только CONNECT-туннели, TLS не вскрывается |
+| `YT_PROXY_TLS_CERT` / `YT_PROXY_TLS_KEY` | релей сам слушает TLS (сертификат и ключ) |
+| `YT_PROXY_PROXY_PROTOCOL=1` | принимать PROXY-строку от nginx stream и считать лимиты по реальному IP |
+| `YT_PROXY_AUTH` | требует `Proxy-Authorization` (без него — 407); для открытого релея не задаётся |
 
 Правила, без которых релей становится уязвимостью:
 
-* публиковать порт только на внутренний адрес (`YT_RELAY_BIND`), не на `0.0.0.0`, и закрывать его файрволом (UFW: разрешить порт только с адреса клиента/WireGuard-пира);
-* `YT_PROXY_AUTH` — длинный случайный пароль, `YT_PROXY_CONNECT_ALLOW` — только нужные домены и подсети, а не весь интернет;
+* порт публикуется только через TLS-фронт (nginx stream на 443) либо на внутренний адрес (`YT_RELAY_BIND`), не голым HTTP на `0.0.0.0`;
+* `YT_PROXY_CONNECT_ALLOW` — только нужные домены и подсети (для публичного релея — домены групп и подсети DC Telegram), `YT_PROXY_CONNECT_PORTS=443`;
+* лимиты: `YT_PROXY_MAX_CONN_PER_IP`, ограничение скорости на nginx и по числу соединений с IP;
 * `YT_PROXY_NO_MITM=1` — релей видит только `CONNECT host:443` и не хранит сертификаты;
-* клиентский прокси подключается к релею по шифрованному каналу (SSH-туннель/`ssh -L` или WireGuard), а не открытым `http://` по публичному IP.
+* при наличии пароля — только по TLS (`https://`) или через туннель, не открытым `http://` по публичному IP.
 
 Диагностика показывает, что вернул системный DNS и DoH и какой адрес отдал HTTP:
 

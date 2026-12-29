@@ -108,6 +108,17 @@
     });
   }
 
+  function relayOf(source) {
+    source = source || {};
+    // Настройки хранят relayUrl/relayAuth, а сообщение проверки — url/auth.
+    var url = source.relayUrl !== undefined ? source.relayUrl : source.url;
+    var auth = source.relayAuth !== undefined ? source.relayAuth : source.auth;
+    return {
+      url: String(url || '').trim(),
+      auth: String(auth || '').trim()
+    };
+  }
+
   function setService(nextState, detail) {
     proxyService = { state: nextState, detail: detail || '' };
     log('прокси:', nextState, detail || '');
@@ -125,7 +136,7 @@
   function syncProxy(next) {
     if (!next.enabled) {
       setService('stopping');
-      return callNative({ cmd: 'stop' }, 15000).then(function (result) {
+      return callNative({ cmd: 'stop', relay: relayOf(next) }, 15000).then(function (result) {
         if (!result || !result.ok) {
           connectError(result);
           return;
@@ -145,7 +156,12 @@
     }
 
     setService('starting');
-    return callNative({ cmd: 'start', host: next.proxyHost, port: next.proxyPort }, 45000)
+    return callNative({
+      cmd: 'start',
+      host: next.proxyHost,
+      port: next.proxyPort,
+      relay: relayOf(next)
+    }, 45000)
       .then(function (result) {
         if (!result || !result.ok) {
           connectError(result);
@@ -317,6 +333,17 @@
     if (message.type === 'fyt:proxy') {
       sendResponse(proxyService);
       return;
+    }
+    if (message.type === 'fyt:check-relay') {
+      var relay = relayOf(message.relay || {});
+      if (!relay.url) {
+        sendResponse({ ok: false, error: 'укажите адрес релея' });
+        return;
+      }
+      callNative({ cmd: 'check-relay', relay: relay }, 30000).then(function (result) {
+        sendResponse(result || { ok: false, error: 'нет ответа от приложения' });
+      });
+      return true;
     }
     if (message.type === 'fyt:save') {
       var next = FYT_SETTINGS.withDefaults(message.settings);

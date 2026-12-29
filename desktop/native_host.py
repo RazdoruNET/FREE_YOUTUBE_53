@@ -130,6 +130,7 @@ class ProxyController:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.pid_file.write_text(
             json.dumps({'pid': pid, 'host': host, 'port': port,
+                        'relay': backend.relay_signature(),
                         'started': time.strftime('%Y-%m-%dT%H:%M:%S')}),
             encoding='utf-8',
         )
@@ -190,7 +191,7 @@ class ProxyController:
             'port': port,
         }
 
-    def start(self, host: str, port: int) -> dict:
+    def start(self, host: str, port: int, restart: bool = False) -> dict:
         if not is_loopback(host):
             # Прокси снаружи: локальный процесс поднимать не нужно.
             return {'ok': True, 'running': None, 'skipped': 'remote', 'host': host, 'port': port}
@@ -198,9 +199,18 @@ class ProxyController:
         managed = self.managed()
         if self._probe(host, port):
             if managed is not None and managed['host'] == host and managed['port'] == port:
-                return {'ok': True, 'running': True, 'managed': True, 'host': host, 'port': port}
-            return {'ok': True, 'running': True, 'managed': False, 'external': True,
-                    'host': host, 'port': port}
+                if not restart:
+                    return {'ok': True, 'running': True, 'managed': True,
+                            'host': host, 'port': port}
+                # Сменились настройки релея: перезапускаем свой процесс.
+                log('настройки релея изменились — перезапуск прокси')
+                self._stop_managed()
+                deadline = time.monotonic() + STOP_TIMEOUT
+                while time.monotonic() < deadline and self._probe(host, port):
+                    time.sleep(0.1)
+            else:
+                return {'ok': True, 'running': True, 'managed': False, 'external': True,
+                        'host': host, 'port': port}
 
         # Порт свободен. Если наш прежний прокси слушает другой порт — гасим его.
         if managed is not None and (managed['host'], managed['port']) != (host, port):
@@ -324,6 +334,42 @@ def write_message(message: dict, stream=None) -> None:
     stream.flush()
 
 
+def _save_relay_from_message(message: dict) -> None:
+    if 'relay' in message:
+        backend.save_relay(message.get('relay'))
+
+
+def _relay_changed(controller: ProxyController) -> bool:
+    record = controller.managed()
+    if record is None:
+        return False
+    return record.get('relay', '') != backend.relay_signature()
+
+
+def check_relay(relay) -> dict:
+    """Проверяет релей отдельным процессом (`proxy.py --check-relay`)."""
+    normalized = backend.normalize_relay(relay)
+    if normalized is None:
+        return {'ok': False, 'error': 'укажите адрес релея'}
+    env = os.environ.copy()
+    if normalized.get('auth'):
+        env['YT_PROXY_RELAY_AUTH'] = normalized['auth']
+    else:
+        env.pop('YT_PROXY_RELAY_AUTH', None)
+    try:
+        result = subprocess.run(
+            backend.worker_command('--check-relay', normalized['url']),
+            capture_output=True, text=True, timeout=25, env=env,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {'ok': False, 'error': 'проверка не запустилась: {}'.format(exc)}
+    output = (result.stderr or result.stdout or '').strip().splitlines()
+    detail = output[-1] if output else ''
+    if result.returncode == 0:
+        return {'ok': True, 'detail': detail}
+    return {'ok': False, 'error': detail or 'релей не ответил'}
+
+
 def handle_message(message: dict, controller: ProxyController) -> dict:
     if not isinstance(message, dict):
         return {'ok': False, 'error': 'ожидался JSON-объект'}
@@ -337,9 +383,21 @@ def handle_message(message: dict, controller: ProxyController) -> dict:
             port = int(raw_port) if raw_port is not None else backend.PROXY_PORT
             if not 1 <= port <= 65535:
                 return {'ok': False, 'error': 'недопустимый порт: {}'.format(port)}
-            return controller.start(host, port)
+            _save_relay_from_message(message)
+            restart = _relay_changed(controller)
+            return controller.start(host, port, restart=restart)
         if command == 'stop':
+            _save_relay_from_message(message)
             return controller.stop()
+        if command == 'relay':
+            _save_relay_from_message(message)
+            record = controller.managed()
+            changed = record is not None and record.get('relay', '') != backend.relay_signature()
+            if changed:
+                return controller.start(record['host'], record['port'], restart=True)
+            return {'ok': True, 'saved': True}
+        if command == 'check-relay':
+            return check_relay(message.get('relay'))
         return {'ok': False, 'error': 'неизвестная команда: {}'.format(command)}
     except Exception as exc:  # хост должен ответить даже на неожиданную ошибку
         log('команда {} не выполнена: {}'.format(command, exc), error=True)

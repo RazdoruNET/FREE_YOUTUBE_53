@@ -37,7 +37,7 @@ CERTS_DIR = os.environ.get('YT_PROXY_CERTS_DIR') or os.path.join(
 LISTEN_HOST = os.environ.get('YT_PROXY_LISTEN_HOST', '127.0.0.1')
 # Внутренний TLS-порт нужен только самому прокси. В контейнере его можно
 # оставить на loopback, хотя наружу открыт 0.0.0.0.
-INTERNAL_HOST = os.environ.get('YT_PROXY_INTERNAL_HOST') or LISTEN_HOST
+INTERNAL_HOST = os.environ.get('YT_PROXY_INTERNAL_HOST', '127.0.0.1')
 PROXY_PORT = int(os.environ.get('YT_PROXY_PORT', '8443'))        # Порт для настроек браузера/curl
 INTERNAL_TLS_PORT = int(os.environ.get('YT_PROXY_INTERNAL_PORT', '8444')) # Внутренний порт для безопасного хендшейка
 UPSTREAM_SNI = 'google.com'
@@ -86,6 +86,16 @@ GEMINI_RELAY_AUTH_ENV = 'YT_PROXY_GEMINI_RELAY_AUTH'
 AUTH_ENV = 'YT_PROXY_AUTH'
 CONNECT_ALLOW_ENV = 'YT_PROXY_CONNECT_ALLOW'
 NO_MITM_ENV = 'YT_PROXY_NO_MITM'
+# Публичный релей: разрешённые порты CONNECT (например, «443»), лимит
+# одновременных соединений с одного IP и TLS-сертификат/ключ для входного
+# TLS-фронта (nginx пропускает TLS по SNI как есть).
+CONNECT_PORTS_ENV = 'YT_PROXY_CONNECT_PORTS'
+MAX_CONN_PER_IP_ENV = 'YT_PROXY_MAX_CONN_PER_IP'
+TLS_CERT_ENV = 'YT_PROXY_TLS_CERT'
+TLS_KEY_ENV = 'YT_PROXY_TLS_KEY'
+# nginx stream перед релеем шлёт PROXY-строку с настоящим IP клиента: без неё
+# лимит соединений считался бы по адресу nginx.
+PROXY_PROTOCOL_ENV = 'YT_PROXY_PROXY_PROTOCOL'
 
 # Резервные адреса для доменов, у которых провайдер блэкхолит DNS-ответ, но
 # другие адреса того же сервиса открыты (у Meta это обычная картина: 31.13.x
@@ -243,7 +253,8 @@ def _usable_ips(ips: list) -> list:
         # Петля, «некуда» и link-local — это не апстрим, а наша же машина.
         # Отравленная DNS-запись (127.0.0.1) иначе превратила бы прокси
         # в мост к локальным службам.
-        if addr.is_loopback or addr.is_unspecified or addr.is_link_local or addr.is_multicast:
+        if (addr.is_loopback or addr.is_unspecified or addr.is_link_local
+                or addr.is_multicast or addr.is_private or addr.is_reserved):
             continue
 
         if raw not in usable:
@@ -335,7 +346,7 @@ async def resolve_ips(host: str) -> list:
     провайдера. YT_PROXY_DOH_FIRST=1 — всегда начинать с DoH.
     """
     if _is_ip_literal(host):
-        return [host.strip('[]')]
+        return _usable_ips([host.strip('[]')])
 
     # Для целей релея и белого списка системному DNS не верим: провайдер и
     # хостер подменяют ответы (у Beget web.telegram.org временами указывал на
@@ -367,9 +378,15 @@ async def resolve_ips(host: str) -> list:
         if doh:
             log.info(f'🌐 DNS по HTTPS для {host}: {", ".join(doh)}')
 
-    if trusted_target and is_telegram_host(host):
-        # Telegram: системный ответ может указывать на живой, но чужой сервер
-        # (подмена на старый релей), поэтому берём только DoH.
+    # Allowlist и релей проверяют имя, а не итоговый адрес: подменённый
+    # системный DNS иначе увёл бы туннель на произвольный IP. Для них — только
+    # DoH; для обычных целей оставляем system+doh (разные резолверы Meta дают
+    # разные рабочие edge-адреса).
+    strict_target = bool(connect_allowlist()) or (
+        relay_endpoint() is not None and host_in(host, relay_domains())
+    )
+
+    if strict_target:
         resolved = doh or system
     elif force_doh and doh:
         resolved = doh
@@ -382,7 +399,6 @@ async def resolve_ips(host: str) -> list:
     # Резервные адреса идут первыми: они появились не просто так — обычно это
     # единственный доступный edge сервиса, когда DNS-ответ заблэкхолен.
     ips = extras + [ip for ip in resolved if ip not in extras]
-    ips = ips or [host]
     _cache_put(host, ips)
 
     if extras:
@@ -601,13 +617,14 @@ def host_in(host: str, domains) -> bool:
 
 RELAY_KINDS = {
     'http': 'http',
-    'https': 'http',
+    'https': 'https',
     'socks': 'socks5',
     'socks5': 'socks5',
     'socks5h': 'socks5',
 }
-# Порт по умолчанию: HTTP-прокси у нас слушает 8443, SOCKS5 (Tor, ssh -D) — 1080.
-RELAY_DEFAULT_PORTS = {'http': 8443, 'socks5': 1080}
+# Порт по умолчанию: HTTP-прокси у нас слушает 8443, HTTPS-релей — 443,
+# SOCKS5 (Tor, ssh -D) — 1080.
+RELAY_DEFAULT_PORTS = {'http': 8443, 'https': 443, 'socks5': 1080}
 
 
 def parse_relay(raw: str) -> tuple:
@@ -646,11 +663,11 @@ def relay_endpoint() -> tuple:
 
 
 def relay_domains() -> list:
-    """Домены, которые уходят через общий релей: YT_PROXY_RELAY_DOMAINS или Instagram+Facebook+TikTok+Gemini."""
+    """Домены, которые уходят через общий релей: YT_PROXY_RELAY_DOMAINS или Telegram + соцсети + Gemini."""
     raw = os.environ.get(RELAY_DOMAINS_ENV, '').strip()
 
     if not raw:
-        return list(SOCIAL_DOMAINS + GEMINI_DOMAINS)
+        return list(TELEGRAM_DOMAINS + TELEGRAM_DC_NETS + SOCIAL_DOMAINS + GEMINI_DOMAINS)
 
     return [item.strip().lower() for item in raw.replace(';', ',').split(',') if item.strip()]
 
@@ -743,6 +760,62 @@ def connect_target_allowed(host: str) -> bool:
     return not domains or host_in(host, domains)
 
 
+def connect_ports() -> set:
+    """Разрешённые порты CONNECT из YT_PROXY_CONNECT_PORTS (пусто — любые)."""
+    raw = os.environ.get(CONNECT_PORTS_ENV, '').strip()
+
+    if not raw:
+        return set()
+
+    ports = set()
+    for item in raw.replace(';', ',').split(','):
+        item = item.strip()
+        if item.isdigit():
+            ports.add(int(item))
+
+    return ports
+
+
+def connect_port_allowed(port: int) -> bool:
+    """Можно ли туннелировать на этот порт (для публичного релея — только 443)."""
+    ports = connect_ports()
+
+    return not ports or port in ports
+
+
+def max_conn_per_ip() -> int:
+    """Лимит одновременных CONNECT с одного IP из YT_PROXY_MAX_CONN_PER_IP (0 — нет)."""
+    raw = os.environ.get(MAX_CONN_PER_IP_ENV, '').strip()
+
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 0
+
+
+_conn_per_ip = {}
+
+
+def proxy_protocol_enabled() -> bool:
+    return env_flag(PROXY_PROTOCOL_ENV, False)
+
+
+def _proxy_protocol_source(line: bytes) -> str:
+    """IP клиента из строки PROXY protocol v1 («PROXY TCP4 ip dst sport dport»)."""
+    parts = line.decode('latin-1').strip().split()
+    if len(parts) >= 6 and parts[0] == 'PROXY' and parts[1] in ('TCP4', 'TCP6'):
+        return parts[2]
+    return ''
+
+
+def _client_ip(writer) -> str:
+    try:
+        peer = writer.get_extra_info('peername')
+        return str(peer[0]) if peer else ''
+    except Exception:
+        return ''
+
+
 def extra_ips(host: str) -> list:
     """Резервные адреса для хоста из YT_PROXY_EXTRA_IPS.
 
@@ -777,16 +850,32 @@ def extra_ips(host: str) -> list:
     return result
 
 
+def relay_tls_context() -> ssl.SSLContext:
+    """Контекст для TLS-соединения с релеем (сертификат проверяется)."""
+    return ssl.create_default_context()
+
+
+async def _open_relay_connection(kind: str, host: str, port: int):
+    if kind == 'https':
+        return await asyncio.wait_for(
+            asyncio.open_connection(
+                host, port, ssl=relay_tls_context(), server_hostname=host
+            ),
+            timeout=CONNECT_TIMEOUT,
+        )
+    return await asyncio.wait_for(
+        asyncio.open_connection(host, port), timeout=CONNECT_TIMEOUT
+    )
+
+
 async def open_via_relay(relay: tuple, host: str, port: int, credentials: str = ''):
-    """Открывает туннель к цели через релей: HTTP CONNECT или SOCKS5."""
+    """Открывает туннель к цели через релей: HTTP/HTTPS CONNECT или SOCKS5."""
     kind, relay_host, relay_port = relay
 
     if kind == 'socks5':
         return await open_via_socks5((relay_host, relay_port), host, port, credentials)
 
-    reader, writer = await asyncio.wait_for(
-        asyncio.open_connection(relay_host, relay_port), timeout=CONNECT_TIMEOUT
-    )
+    reader, writer = await _open_relay_connection(kind, relay_host, relay_port)
 
     try:
         lines = [f'CONNECT {host}:{port} HTTP/1.1', f'Host: {host}:{port}']
@@ -973,7 +1062,7 @@ async def _open_tls_patched(ip: str, port: int, sni: str):
     """TLS-соединение с подменённой версией первого record ClientHello."""
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
+    ctx.verify_mode = ssl.CERT_REQUIRED
     reader, writer = await asyncio.open_connection(ip, port)
     try:
         in_bio = ssl.MemoryBIO()
@@ -1059,7 +1148,7 @@ async def open_direct(host: str, port: int):
         candidates = [(ip, port) for ip in await resolve_ips(host)]
 
     if not candidates:
-        candidates = [(host, port)]
+        raise ConnectionError(f'нет допустимых адресов для {host}:{port}')
 
     for round_no in range(1, CONNECT_ROUNDS + 1):
         connection = await _race_connect(candidates)
@@ -1176,6 +1265,12 @@ async def handle_http_request(initial_line: bytes, reader: asyncio.StreamReader,
             await writer.drain()
             return
 
+        if not connect_port_allowed(port):
+            log.warning(f"🚫 HTTP на запрещённый порт: {host}:{port}")
+            writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            await writer.drain()
+            return
+
         if is_proxy_self(host, port):
             # Иначе прокси соединился бы сам с собой и зациклил запрос.
             body = b'Free YouTube 53 proxy is running\n'
@@ -1225,8 +1320,32 @@ async def handle_http_request(initial_line: bytes, reader: asyncio.StreamReader,
 
 async def handle_connect_request(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
     """Принимает CONNECT от браузера. Если запрос идет к YouTube, перенаправляет поток на внутренний TLS лисенер (MITM). Иначе идет напрямую к хосту."""
+    peer_ip = _client_ip(writer)
+    counted = False
+
     try:
         initial_line = await reader.readuntil(b'\r\n')
+        if proxy_protocol_enabled() and initial_line.startswith(b'PROXY '):
+            source = _proxy_protocol_source(initial_line)
+            if source:
+                peer_ip = source
+            initial_line = await reader.readuntil(b'\r\n')
+
+        limit = max_conn_per_ip()
+        if limit and peer_ip:
+            current = _conn_per_ip.get(peer_ip, 0)
+            if current >= limit:
+                log.warning(f"⛔ Лимит соединений с {peer_ip}: {limit}")
+                try:
+                    writer.write(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n")
+                    await writer.drain()
+                except Exception:
+                    pass
+                writer.close()
+                return
+            _conn_per_ip[peer_ip] = current + 1
+            counted = True
+
         line = initial_line.decode('latin-1').strip()
         
         if not line.startswith('CONNECT'):
@@ -1263,6 +1382,12 @@ async def handle_connect_request(reader: asyncio.StreamReader, writer: asyncio.S
 
         if not connect_target_allowed(target_host):
             log.warning(f"🚫 CONNECT в обход белого списка: {target_host}:{target_port}")
+            writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            await writer.drain()
+            return
+
+        if not connect_port_allowed(target_port):
+            log.warning(f"🚫 CONNECT на запрещённый порт: {target_host}:{target_port}")
             writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
             await writer.drain()
             return
@@ -1329,6 +1454,12 @@ async def handle_connect_request(reader: asyncio.StreamReader, writer: asyncio.S
     except Exception as e:
         log.debug(f"Connect handler error: {e}")
     finally:
+        if counted:
+            left = _conn_per_ip.get(peer_ip, 1) - 1
+            if left > 0:
+                _conn_per_ip[peer_ip] = left
+            else:
+                _conn_per_ip.pop(peer_ip, None)
         writer.close()
 
 
@@ -1368,8 +1499,10 @@ async def handle_tls_client(reader: asyncio.StreamReader, writer: asyncio.Stream
 
         # Подключаемся к апстриму с корректным SNI для vhost-подбора nginx
         ctx = ssl.create_default_context()
+        # SNI подменён, поэтому имя не сверяем, но цепочку проверяем: иначе
+        # on-path атакующий подменит медиа и JS.
         ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
+        ctx.verify_mode = ssl.CERT_REQUIRED
 
         upstream_reader = upstream_writer = None
         last_error = None
@@ -1651,13 +1784,30 @@ async def main():
             handle_tls_client, INTERNAL_HOST, INTERNAL_TLS_PORT, ssl=ssl_ctx
         )
 
-    # 3. Запускаем внешний CONNECT прокси сервер
+    # 3. Входной TLS для публичного релея (nginx пропускает TLS по SNI как есть)
+    server_tls = None
+    tls_cert = os.environ.get(TLS_CERT_ENV, '').strip()
+    tls_key = os.environ.get(TLS_KEY_ENV, '').strip()
+    if tls_cert or tls_key:
+        if not (tls_cert and tls_key):
+            log.critical(f"❌ Нужны обе переменные: {TLS_CERT_ENV} и {TLS_KEY_ENV}")
+            return 1
+        try:
+            server_tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+            server_tls.load_cert_chain(certfile=tls_cert, keyfile=tls_key)
+        except Exception as exc:
+            log.critical(f"❌ Не удалось загрузить сертификат релея: {exc}")
+            return 1
+
+    # 4. Запускаем внешний CONNECT прокси сервер
     proxy_server = await asyncio.start_server(
-        handle_connect_request, LISTEN_HOST, PROXY_PORT
+        handle_connect_request, LISTEN_HOST, PROXY_PORT, ssl=server_tls
     )
 
     log.info(f"🚀 Прокси успешно запущен!")
     log.info(f"   -> Внешний порт для браузера: {LISTEN_HOST}:{PROXY_PORT}")
+    if server_tls is not None:
+        log.info("   -> Входной TLS включён (релей за nginx stream)")
 
     if tls_server is None:
         log.info("   -> MITM выключен (YT_PROXY_NO_MITM=1): только CONNECT-туннели")
@@ -2044,8 +2194,10 @@ def _socks5_connect(sock, host: str, port: int, credentials: str) -> None:
 
 
 def _gemini_probe_relay(relay: tuple, credentials: str, host: str, path: str, key: str) -> tuple:
-    """То же, но через релей (HTTP CONNECT или SOCKS5), затем TLS и запрос."""
+    """То же, но через релей (HTTP/HTTPS CONNECT или SOCKS5), затем TLS и запрос."""
     kind, relay_host, relay_port = relay
+    if kind == 'https':
+        raise ConnectionError('HTTPS-релей проверяется командой --check-relay')
     sock = socket.create_connection((relay_host, relay_port), timeout=CONNECT_TIMEOUT)
 
     try:
@@ -2145,6 +2297,48 @@ def cli_check_gemini() -> int:
     return 1
 
 
+async def _check_relay_connection(relay: tuple, credentials: str,
+                                 target: str = 'web.telegram.org',
+                                 target_port: int = 443):
+    reader, writer = await open_via_relay(relay, target, target_port, credentials)
+    writer.close()
+    return reader
+
+
+def cli_check_relay(args: list) -> int:
+    """`--check-relay URL [--relay-auth user:pass]`: проверяет релей CONNECT-запросом."""
+    raw = ''
+    auth = os.environ.get(RELAY_AUTH_ENV, '').strip()
+    i = 0
+    while i < len(args):
+        item = args[i]
+        if item == '--check-relay' and i + 1 < len(args):
+            raw = args[i + 1]
+            i += 2
+            continue
+        if item == '--relay-auth' and i + 1 < len(args):
+            auth = args[i + 1]
+            i += 2
+            continue
+        if not raw and item and not item.startswith('-'):
+            raw = item
+        i += 1
+
+    if not raw:
+        log.error('❌ Укажите адрес релея: python3 proxy.py --check-relay https://relay.dedbox.pro')
+        return 1
+
+    kind, host, port = parse_relay(raw)
+    log.info(f'Проверка релея ({kind} {host}:{port})...')
+    try:
+        asyncio.run(_check_relay_connection((kind, host, port), auth))
+    except Exception as exc:
+        log.error(f'❌ Релей недоступен: {exc}')
+        return 1
+    log.info('✅ Релей открывает туннель (CONNECT web.telegram.org:443 → 200)')
+    return 0
+
+
 def cli_check_certs() -> int:
     """`--check-certs`: только проверка сертификатов, без запуска прокси."""
     errors, warnings = inspect_certs()
@@ -2173,6 +2367,8 @@ def cli(argv=None) -> int:
         return cli_check_social('tiktok')
     if '--check-gemini' in args:
         return cli_check_gemini()
+    if '--check-relay' in args:
+        return cli_check_relay(args)
     if '--scan-telegram' in args:
         return cli_scan_telegram()
     if '--regen-certs' in args:

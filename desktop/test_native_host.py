@@ -289,14 +289,133 @@ class ProtocolTest(unittest.TestCase):
 
     def test_handle_message_dispatches_start_and_stop(self):
         controller = mock.Mock()
+        controller.managed.return_value = None
         controller.start.return_value = {'ok': True}
         controller.stop.return_value = {'ok': True}
 
         native_host.handle_message({'cmd': 'start', 'host': '127.0.0.1', 'port': 9000}, controller)
         native_host.handle_message({'cmd': 'stop'}, controller)
 
-        controller.start.assert_called_once_with('127.0.0.1', 9000)
+        controller.start.assert_called_once_with('127.0.0.1', 9000, restart=False)
         controller.stop.assert_called_once_with()
+
+
+class RelayConfigTest(unittest.TestCase):
+    """Настройки релея: relay.json, окружение прокси, перезапуск и проверка."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patcher = mock.patch.object(native_host.backend, 'app_data_dir',
+                                    return_value=Path(self.tmp.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_save_relay_sets_env_for_proxy(self):
+        saved = native_host.backend.save_relay({
+            'url': 'https://relay.example', 'auth': 'u:p'})
+        self.assertEqual(saved['url'], 'https://relay.example')
+        self.assertEqual(oct(Path(self.tmp.name, 'relay.json').stat().st_mode & 0o777), '0o600')
+
+        env = native_host.backend.proxy_env('127.0.0.1', 8443)
+        self.assertEqual(env['YT_PROXY_RELAY'], 'https://relay.example')
+        self.assertEqual(env['YT_PROXY_RELAY_AUTH'], 'u:p')
+
+    def test_empty_relay_removes_config_and_env(self):
+        native_host.backend.save_relay({'url': 'https://relay.example', 'auth': 'u:p'})
+        self.assertIsNone(native_host.backend.save_relay({'url': ''}))
+        self.assertFalse(Path(self.tmp.name, 'relay.json').exists())
+        self.assertNotIn('YT_PROXY_RELAY', native_host.backend.proxy_env('127.0.0.1', 8443))
+
+    def test_relay_signature_changes_with_url_and_auth(self):
+        native_host.backend.save_relay({'url': 'https://a.example', 'auth': 'u:1'})
+        first = native_host.backend.relay_signature()
+        native_host.backend.save_relay({'url': 'https://a.example', 'auth': 'u:2'})
+        self.assertNotEqual(first, native_host.backend.relay_signature())
+
+    def test_start_saves_relay_and_may_restart_on_change(self):
+        controller = mock.Mock()
+        controller.managed.return_value = {'host': '127.0.0.1', 'port': 8443, 'relay': 'old'}
+        controller.start.return_value = {'ok': True}
+
+        native_host.handle_message({
+            'cmd': 'start', 'host': '127.0.0.1', 'port': 8443,
+            'relay': {'url': 'https://relay.example', 'auth': ''},
+        }, controller)
+
+        self.assertEqual(native_host.backend.load_relay()['url'], 'https://relay.example')
+        controller.start.assert_called_once_with('127.0.0.1', 8443, restart=True)
+
+    def test_relay_command_without_running_proxy_only_saves(self):
+        controller = mock.Mock()
+        controller.managed.return_value = None
+
+        result = native_host.handle_message({
+            'cmd': 'relay', 'relay': {'url': 'relay.example:8443', 'auth': ''}}, controller)
+
+        self.assertTrue(result['ok'])
+        controller.start.assert_not_called()
+        self.assertEqual(native_host.backend.load_relay()['url'], 'relay.example:8443')
+
+    def test_check_relay_runs_worker_with_auth_in_env(self):
+        captured = {}
+
+        def fake_run(command, **kwargs):
+            captured['command'] = command
+            captured['env'] = kwargs.get('env')
+            return subprocess.CompletedProcess(command, 0, '', '✅ Релей открывает туннель')
+
+        def fake_worker(*args):
+            return ['python', 'proxy.py', *args]
+
+        with mock.patch.object(native_host.subprocess, 'run', side_effect=fake_run), \
+             mock.patch.object(native_host.backend, 'worker_command', side_effect=fake_worker):
+            result = native_host.check_relay({'url': 'https://relay.example', 'auth': 'u:p'})
+
+        self.assertTrue(result['ok'])
+        self.assertIn('--check-relay', captured['command'])
+        self.assertIn('https://relay.example', captured['command'])
+        self.assertEqual(captured['env']['YT_PROXY_RELAY_AUTH'], 'u:p')
+
+    def test_check_relay_without_url_fails(self):
+        self.assertFalse(native_host.check_relay({'url': ''})['ok'])
+
+    def test_check_relay_reports_worker_error(self):
+        failed = subprocess.CompletedProcess(['x'], 1, '', '❌ Релей недоступен: refused')
+        with mock.patch.object(native_host.subprocess, 'run', return_value=failed), \
+             mock.patch.object(native_host.backend, 'worker_command',
+                               side_effect=lambda *args: ['python', 'proxy.py', *args]):
+            result = native_host.check_relay({'url': 'https://relay.example'})
+        self.assertFalse(result['ok'])
+        self.assertIn('недоступен', result['error'])
+
+    def test_start_restarts_managed_proxy_when_relay_changed(self):
+        state_dir = Path(self.tmp.name)
+        (state_dir / 'proxy.pid.json').write_text(json.dumps({
+            'pid': 4242, 'host': '127.0.0.1', 'port': 8443, 'relay': 'old'}))
+        spawns = []
+        opened = {'value': True}
+
+        def probe(host, port):
+            return opened['value']
+
+        def spawn(host, port):
+            spawns.append((host, port))
+            opened['value'] = True
+            return FakeProc(pid=777)
+
+        def fake_kill(pid, sig):
+            opened['value'] = False
+
+        controller = native_host.ProxyController(state_dir=state_dir, probe=probe, spawn=spawn)
+        with mock.patch.object(native_host, 'pid_alive', side_effect=[True, True, False, True]), \
+             mock.patch.object(native_host, 'looks_like_proxy', return_value=True), \
+             mock.patch.object(native_host.os, 'kill', side_effect=fake_kill) as kill:
+            result = controller.start('127.0.0.1', 8443, restart=True)
+
+        self.assertTrue(result['ok'])
+        self.assertEqual(spawns, [('127.0.0.1', 8443)])
+        kill.assert_called_once_with(4242, native_host.signal.SIGTERM)
 
 
 if __name__ == '__main__':

@@ -232,7 +232,8 @@ test('включение запускает сам прокси через nativ
   assert.deepStrictEqual(fake.nativeCalls[0].message, {
     cmd: 'start',
     host: '127.0.0.1',
-    port: 8443
+    port: 8443,
+    relay: { url: '', auth: '' }
   });
 
   const proxy = await proxyState(fake);
@@ -299,4 +300,67 @@ test('удалённый прокси не запускает локальный
   assert.ok(!nativeCommands(fake).includes('start'));
   const proxy = await proxyState(fake);
   assert.strictEqual(proxy.state, 'external');
+});
+
+test('настройки релея уходят в native host при сохранении', async () => {
+  const fake = loadBackground();
+  await flush();
+
+  fake.listeners.message.forEach((fn) =>
+    fn(
+      {
+        type: 'fyt:save',
+        settings: {
+          enabled: true,
+          relayUrl: 'https://relay.dedbox.pro',
+          relayAuth: 'user:pass'
+        }
+      },
+      {},
+      () => {}
+    )
+  );
+  await flush();
+
+  const last = fake.nativeCalls.at(-1).message;
+  assert.strictEqual(last.cmd, 'start');
+  assert.deepStrictEqual(last.relay, { url: 'https://relay.dedbox.pro', auth: 'user:pass' });
+});
+
+test('fyt:check-relay проверяет релей через приложение', async () => {
+  const fake = loadBackground();
+  await flush();
+  fake.nativeCalls.length = 0;
+
+  let response = null;
+  fake.listeners.message.forEach((fn) =>
+    fn(
+      { type: 'fyt:check-relay', relay: { url: ' https://relay.dedbox.pro ', auth: 'u:p' } },
+      {},
+      (value) => { response = value; }
+    )
+  );
+  await flush(50);
+
+  assert.strictEqual(fake.nativeCalls.length, 1);
+  assert.deepStrictEqual(fake.nativeCalls[0].message, {
+    cmd: 'check-relay',
+    relay: { url: 'https://relay.dedbox.pro', auth: 'u:p' }
+  });
+  assert.ok(response && response.ok);
+});
+
+test('fyt:check-relay без адреса не вызывает приложение', async () => {
+  const fake = loadBackground();
+  await flush();
+  fake.nativeCalls.length = 0;
+
+  let response = null;
+  fake.listeners.message.forEach((fn) =>
+    fn({ type: 'fyt:check-relay', relay: { url: '' } }, {}, (value) => { response = value; })
+  );
+  await flush();
+
+  assert.strictEqual(fake.nativeCalls.length, 0);
+  assert.ok(response && !response.ok);
 });

@@ -20,7 +20,11 @@
     // accounts.google.com по умолчанию напрямую: через чужой IP Google может
     // потребовать подтверждение аккаунта (см. README).
     extraDomains: '',
-    excludeDomains: 'accounts.google.com'
+    excludeDomains: 'accounts.google.com',
+    // Необязательный релей для сервисов, которые провайдер блокирует по IP
+    // (Telegram и др.). Пусто — трафик идёт напрямую.
+    relayUrl: '',
+    relayAuth: ''
   };
 
   var domainApi = root.FYT_DOMAINS || (typeof require === 'function' ? require('./domains.js') : null);

@@ -5,21 +5,28 @@
 # этот сервер. Релей НЕ расшифровывает TLS — только открывает CONNECT-туннели,
 # и только к доменам из белого списка.
 #
-#   export YT_PROXY_AUTH='user:длинный-пароль'
-#   export YT_PROXY_CONNECT_ALLOW='telegram.org,149.154.160.0/20,...'
-#   docker compose up -d --build
+# Приватный вариант (WireGuard/локальная сеть):
+#   export YT_PROXY_CONNECT_ALLOW='telegram.org,149.154.160.0/20,91.108.56.0/22'
+#   export YT_RELAY_BIND='10.88.0.1'
+#   docker compose -f relay/docker-compose.yml up -d --build
 #
-# Порты публикуются только на внутренний адрес (WireGuard/приватная сеть),
-# а не на 0.0.0.0 — снаружи релей недоступен.
+# Публичный вариант (TLS на 443 через nginx stream):
+#   export YT_RELAY_BIND='127.0.0.1'
+#   export YT_PROXY_CONNECT_ALLOW='...'
+#   export YT_PROXY_CONNECT_PORTS='443'
+#   export YT_PROXY_MAX_CONN_PER_IP='64'
+#   export YT_PROXY_PROXY_PROTOCOL='1'
+#   export YT_RELAY_CERTS_DIR='/opt/yt-relay-tls'   # fullchain.pem + privkey.pem
+#   docker compose -f relay/docker-compose.yml up -d --build
 services:
   relay:
     build:
       context: ..
       dockerfile: Dockerfile
-    image: free-youtube-53-relay:1.0.4
+    image: free-youtube-53-relay:1.1.0
     container_name: free-youtube-53-relay
     ports:
-      # ВАЖНО: адрес должен быть внутренним (10.88.0.1, 172.16.x.x и т.п.).
+      # ВАЖНО: адрес должен быть внутренним (10.88.0.1, 127.0.0.1 за nginx).
       # 0.0.0.0 здесь означал бы открытый всему интернету прокси.
       - "${YT_RELAY_BIND:-127.0.0.1}:18443:8443"
     environment:
@@ -27,10 +34,22 @@ services:
       YT_PROXY_INTERNAL_HOST: 127.0.0.1
       # Релей не вскрывает TLS: только CONNECT-туннели, сертификаты не нужны.
       YT_PROXY_NO_MITM: "1"
-      # Пароль обязателен: без него любой запрос получит 407.
-      YT_PROXY_AUTH: "${YT_PROXY_AUTH:?задайте YT_PROXY_AUTH='user:password'}"
       # Белый список целей: всё, что не перечислено, получит 403.
       YT_PROXY_CONNECT_ALLOW: "${YT_PROXY_CONNECT_ALLOW:?задайте YT_PROXY_CONNECT_ALLOW='домен,домен,10.0.0.0/8'}"
+      # Разрешённые порты CONNECT (для публичного релея — только 443).
+      YT_PROXY_CONNECT_PORTS: "${YT_PROXY_CONNECT_PORTS:-}"
+      # Лимит одновременных соединений с одного IP.
+      YT_PROXY_MAX_CONN_PER_IP: "${YT_PROXY_MAX_CONN_PER_IP:-0}"
+      # Пароль необязателен: для приватного релея задайте, для публичного — пусто.
+      YT_PROXY_AUTH: "${YT_PROXY_AUTH:-}"
+      # За nginx stream: принимать PROXY-строку и считать лимиты по реальному IP.
+      YT_PROXY_PROXY_PROTOCOL: "${YT_PROXY_PROXY_PROTOCOL:-0}"
+      # TLS прямо в релее (если перед ним нет терминирующего TLS прокси).
+      YT_PROXY_TLS_CERT: "${YT_PROXY_TLS_CERT:-}"
+      YT_PROXY_TLS_KEY: "${YT_PROXY_TLS_KEY:-}"
+    volumes:
+      # Только для публичного TLS-варианта: сертификат и ключ read-only.
+      - "${YT_RELAY_CERTS_DIR:-/nonexistent}:/certs:ro"
     read_only: true
     tmpfs:
       - /tmp

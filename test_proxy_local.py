@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+import ssl
+import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
@@ -167,6 +170,231 @@ class ProxySelfTest(unittest.TestCase):
 
         self.assertIn(b'200 OK', response)
         self.assertIn(b'proxy is running', response)
+
+
+class RelayTlsAndPolicyTest(unittest.TestCase):
+    """HTTPS-релей, порт-ACL, лимиты по IP и запрет приватных адресов."""
+
+    def setUp(self):
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith('YT_PROXY_')}
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        proxy._dns_cache.clear()
+        proxy._conn_per_ip.clear()
+
+    def tearDown(self):
+        proxy._dns_cache.clear()
+        proxy._conn_per_ip.clear()
+
+    def test_parse_https_relay(self):
+        self.assertEqual(proxy.parse_relay('https://relay.example'),
+                         ('https', 'relay.example', 443))
+        self.assertEqual(proxy.parse_relay('relay.example'),
+                         ('http', 'relay.example', 8443))
+
+    def test_connect_ports_acl(self):
+        with mock.patch.dict(os.environ, {'YT_PROXY_CONNECT_PORTS': '443'}):
+            self.assertTrue(proxy.connect_port_allowed(443))
+            self.assertFalse(proxy.connect_port_allowed(8443))
+        self.assertTrue(proxy.connect_port_allowed(22))
+
+    def test_private_addresses_filtered(self):
+        ips = ['127.0.0.1', '10.0.0.5', '192.168.1.10', '172.16.5.1',
+               '169.254.169.254', 'fd00::1', '8.8.8.8', '1.1.1.1']
+        self.assertEqual(proxy._usable_ips(ips), ['8.8.8.8', '1.1.1.1'])
+
+    def test_resolve_ips_drops_host_with_only_private_answers(self):
+        with mock.patch.object(proxy, '_system_resolve',
+                               return_value=['192.168.0.1']), \
+             mock.patch.object(proxy, '_doh_resolve', return_value=['10.0.0.1']), \
+             mock.patch.object(proxy, 'env_flag', return_value=True):
+            self.assertEqual(asyncio.run(proxy.resolve_ips('internal.example')), [])
+
+    def test_open_direct_rejects_no_candidates(self):
+        async def fake_resolve(host):
+            return []
+
+        with mock.patch.object(proxy, 'resolve_ips', side_effect=fake_resolve):
+            with self.assertRaises(ConnectionError):
+                asyncio.run(proxy.open_direct('internal.example', 443))
+
+    def test_https_relay_uses_tls(self):
+        asyncio.run(self._run_https_relay())
+
+    async def _run_https_relay(self):
+        tmp = tempfile.mkdtemp()
+        subprocess.run([
+            'openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+            '-keyout', os.path.join(tmp, 'key.pem'), '-out', os.path.join(tmp, 'cert.pem'),
+            '-days', '1', '-subj', '/CN=127.0.0.1',
+        ], check=True, capture_output=True)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(os.path.join(tmp, 'cert.pem'), os.path.join(tmp, 'key.pem'))
+        seen = {}
+
+        async def relay(reader, writer):
+            try:
+                head = await reader.readuntil(b'\r\n\r\n')
+                seen['request'] = head.decode('latin-1')
+                writer.write(b'HTTP/1.1 200 Connection Established\r\n\r\n')
+                await writer.drain()
+            finally:
+                writer.close()
+
+        server = await asyncio.start_server(relay, '127.0.0.1', 0, ssl=ctx)
+        port = server.sockets[0].getsockname()[1]
+        unverified = ssl._create_unverified_context()
+        try:
+            with mock.patch.object(proxy, 'relay_tls_context', return_value=unverified):
+                _, writer = await proxy.open_via_relay(
+                    ('https', '127.0.0.1', port), 'web.telegram.org', 443, 'user:pass')
+                writer.close()
+        finally:
+            server.close()
+            await server.wait_closed()
+
+        self.assertIn('CONNECT web.telegram.org:443', seen['request'])
+        self.assertIn('Proxy-Authorization: Basic ', seen['request'])
+
+    def test_per_ip_connection_limit(self):
+        asyncio.run(self._run_per_ip_limit())
+
+    async def _run_per_ip_limit(self):
+        async def echo(reader, writer):
+            try:
+                while True:
+                    data = await reader.read(1024)
+                    if not data:
+                        break
+                    writer.write(data)
+                    await writer.drain()
+            finally:
+                writer.close()
+
+        echo_server = await asyncio.start_server(echo, '127.0.0.1', 0)
+        echo_port = echo_server.sockets[0].getsockname()[1]
+        proxy_server = await asyncio.start_server(
+            proxy.handle_connect_request, '127.0.0.1', 0)
+        proxy_port = proxy_server.sockets[0].getsockname()[1]
+        try:
+            with mock.patch.dict(os.environ, {'YT_PROXY_MAX_CONN_PER_IP': '1'}):
+                r1, w1 = await asyncio.open_connection('127.0.0.1', proxy_port)
+                w1.write(('CONNECT 127.0.0.1:{} HTTP/1.1\r\n\r\n').format(echo_port).encode())
+                await w1.drain()
+                head1 = await asyncio.wait_for(r1.readuntil(b'\r\n\r\n'), timeout=5)
+                self.assertIn(b'200', head1.split(b'\r\n')[0])
+
+                r2, w2 = await asyncio.open_connection('127.0.0.1', proxy_port)
+                w2.write(('CONNECT 127.0.0.1:{} HTTP/1.1\r\n\r\n').format(echo_port).encode())
+                await w2.drain()
+                head2 = await asyncio.wait_for(r2.readuntil(b'\r\n\r\n'), timeout=5)
+                self.assertIn(b'429', head2.split(b'\r\n')[0])
+
+                w1.close()
+                w2.close()
+                await w1.wait_closed()
+                await w2.wait_closed()
+        finally:
+            proxy_server.close()
+            echo_server.close()
+            await proxy_server.wait_closed()
+            await echo_server.wait_closed()
+
+    def test_check_relay_cli_success(self):
+        asyncio.run(self._run_check_relay())
+
+    async def _run_check_relay(self):
+        async def relay(reader, writer):
+            try:
+                await reader.readuntil(b'\r\n\r\n')
+                writer.write(b'HTTP/1.1 200 Connection Established\r\n\r\n')
+                await writer.drain()
+            except Exception:
+                pass
+            finally:
+                writer.close()
+
+        server = await asyncio.start_server(relay, '127.0.0.1', 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            # cli_check_relay запускает свой event loop — уводим в отдельный поток.
+            code = await asyncio.to_thread(
+                proxy.cli_check_relay, ['--check-relay', f'http://127.0.0.1:{port}'])
+        finally:
+            server.close()
+            await server.wait_closed()
+
+        self.assertEqual(code, 0)
+
+    def test_check_relay_cli_requires_address(self):
+        self.assertEqual(proxy.cli_check_relay(['--check-relay']), 1)
+
+    def test_proxy_protocol_source_parsing(self):
+        self.assertEqual(
+            proxy._proxy_protocol_source(b'PROXY TCP4 203.0.113.5 10.0.0.1 5555 443\r\n'),
+            '203.0.113.5')
+        self.assertEqual(proxy._proxy_protocol_source(b'PROXY UNKNOWN\r\n'), '')
+
+    def test_per_ip_limit_uses_proxy_protocol_source(self):
+        asyncio.run(self._run_proxy_protocol_limit())
+
+    async def _run_proxy_protocol_limit(self):
+        async def echo(reader, writer):
+            try:
+                while True:
+                    data = await reader.read(1024)
+                    if not data:
+                        break
+                    writer.write(data)
+                    await writer.drain()
+            finally:
+                writer.close()
+
+        echo_server = await asyncio.start_server(echo, '127.0.0.1', 0)
+        echo_port = echo_server.sockets[0].getsockname()[1]
+        proxy_server = await asyncio.start_server(
+            proxy.handle_connect_request, '127.0.0.1', 0)
+        proxy_port = proxy_server.sockets[0].getsockname()[1]
+        env = {'YT_PROXY_MAX_CONN_PER_IP': '1', 'YT_PROXY_PROXY_PROTOCOL': '1'}
+        proxy_line = b'PROXY TCP4 203.0.113.5 10.0.0.1 5555 443\r\n'
+        connect = ('CONNECT 127.0.0.1:{} HTTP/1.1\r\n\r\n').format(echo_port).encode()
+        try:
+            with mock.patch.dict(os.environ, env):
+                r1, w1 = await asyncio.open_connection('127.0.0.1', proxy_port)
+                w1.write(proxy_line + connect)
+                await w1.drain()
+                head1 = await asyncio.wait_for(r1.readuntil(b'\r\n\r\n'), timeout=5)
+                self.assertIn(b'200', head1.split(b'\r\n')[0])
+
+                r2, w2 = await asyncio.open_connection('127.0.0.1', proxy_port)
+                w2.write(proxy_line + connect)
+                await w2.drain()
+                head2 = await asyncio.wait_for(r2.readuntil(b'\r\n\r\n'), timeout=5)
+                self.assertIn(b'429', head2.split(b'\r\n')[0])
+
+                # Другой IP за тем же nginx-фронтом получает свой лимит.
+                r3, w3 = await asyncio.open_connection('127.0.0.1', proxy_port)
+                w3.write(b'PROXY TCP4 203.0.113.6 10.0.0.1 5556 443\r\n' + connect)
+                await w3.drain()
+                head3 = await asyncio.wait_for(r3.readuntil(b'\r\n\r\n'), timeout=5)
+                self.assertIn(b'200', head3.split(b'\r\n')[0])
+
+                for w in (w1, w2, w3):
+                    w.close()
+        finally:
+            proxy_server.close()
+            echo_server.close()
+            await proxy_server.wait_closed()
+            await echo_server.wait_closed()
+
+    def test_broken_tls_cert_stops_relay(self):
+        with mock.patch.object(proxy, 'mitm_enabled', return_value=False), \
+             mock.patch.dict(os.environ, {
+                 'YT_PROXY_TLS_CERT': '/nonexistent/cert.pem',
+                 'YT_PROXY_TLS_KEY': '/nonexistent/key.pem'}):
+            self.assertEqual(asyncio.run(proxy.main()), 1)
 
 
 if __name__ == '__main__':

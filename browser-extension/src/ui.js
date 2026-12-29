@@ -13,7 +13,7 @@
     document.body.classList.add('standalone');
   }
 
-  function send(message) {
+  function send(message, timeoutMs) {
     return new Promise(function (resolve) {
       var done = false;
       var reply = function (response) {
@@ -29,7 +29,7 @@
       } catch (e) {
         reply(null);
       }
-      setTimeout(function () { reply(null); }, 3000);
+      setTimeout(function () { reply(null); }, timeoutMs || 3000);
     });
   }
 
@@ -133,6 +133,8 @@
     el('proxyPort').value = state.proxyPort || '';
     el('extraDomains').value = state.extraDomains || '';
     el('excludeDomains').value = state.excludeDomains || '';
+    if (el('relayUrl')) el('relayUrl').value = state.relayUrl || '';
+    if (el('relayAuth')) el('relayAuth').value = state.relayAuth || '';
     buildGroups(state);
     updateMode();
   }
@@ -150,7 +152,9 @@
       proxyPort: parseInt(el('proxyPort').value, 10) || 8443,
       groups: groups,
       extraDomains: el('extraDomains').value.trim(),
-      excludeDomains: el('excludeDomains').value.trim()
+      excludeDomains: el('excludeDomains').value.trim(),
+      relayUrl: el('relayUrl') ? el('relayUrl').value.trim() : '',
+      relayAuth: el('relayAuth') ? el('relayAuth').value.trim() : ''
     };
   }
 
@@ -194,6 +198,25 @@
       .then(function () { clearTimeout(timer); });
   }
 
+  function probeRelay() {
+    var relay = {
+      url: el('relayUrl') ? el('relayUrl').value.trim() : '',
+      auth: el('relayAuth') ? el('relayAuth').value.trim() : ''
+    };
+    if (!relay.url) {
+      setStatus('Укажите адрес релея', 'bad');
+      return;
+    }
+    setStatus('Проверяю релей…');
+    send({ type: 'fyt:check-relay', relay: relay }, 30000).then(function (response) {
+      if (response && response.ok) {
+        setStatus('Релей отвечает', 'ok');
+      } else {
+        setStatus((response && (response.error || response.detail)) || 'Релей не отвечает', 'bad');
+      }
+    });
+  }
+
   function load() {
     return send({ type: 'fyt:get' }).then(function (response) {
       if (response && response.settings) {
@@ -210,6 +233,7 @@
 
   el('save').addEventListener('click', save);
   el('test').addEventListener('click', probe);
+  if (el('testRelay')) el('testRelay').addEventListener('click', probeRelay);
   el('enabled').addEventListener('change', function () { updateMode(); save(); });
   ['proxyHost', 'proxyPort'].forEach(function (id) {
     el(id).addEventListener('input', updateMode);

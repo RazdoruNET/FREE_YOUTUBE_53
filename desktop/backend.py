@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import socket
 import subprocess
@@ -60,6 +62,62 @@ def state_file() -> Path:
     return app_data_dir() / 'state.json'
 
 
+def relay_file() -> Path:
+    return app_data_dir() / 'relay.json'
+
+
+def normalize_relay(relay) -> dict:
+    """Адрес релея и учётные данные из настроек расширения или None."""
+    if not isinstance(relay, dict):
+        return None
+    url = str(relay.get('url') or '').strip()
+    auth = str(relay.get('auth') or '').strip()
+    if not url:
+        return None
+    if '://' not in url:
+        # host:port без схемы — обычный HTTP-релей.
+        host = url.split('/', 1)[0]
+        if not host or any(ch.isspace() for ch in url):
+            return None
+    return {'url': url, 'auth': auth}
+
+
+def load_relay() -> dict | None:
+    try:
+        data = json.loads(relay_file().read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    return normalize_relay(data)
+
+
+def save_relay(relay) -> dict | None:
+    """Сохраняет настройки релея в relay.json (права 600); пустой адрес удаляет."""
+    normalized = normalize_relay(relay)
+    path = relay_file()
+    if normalized is None:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        return None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(normalized, ensure_ascii=False) + '\n', encoding='utf-8')
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return normalized
+
+
+def relay_signature() -> str:
+    """Короткий отпечаток настроек релея: по нему видно, нужен ли перезапуск прокси."""
+    relay = load_relay()
+    if relay is None:
+        return ''
+    raw = '{}\n{}'.format(relay['url'], relay.get('auth', ''))
+    return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:16]
+
+
 def work_dir() -> Path:
     """Рабочий каталог процесса прокси; в бандле его может ещё не быть."""
     path = app_data_dir() if FROZEN else REPO_ROOT
@@ -75,6 +133,13 @@ def proxy_env(host: str = None, port: int = None) -> dict:
         env['YT_PROXY_LISTEN_HOST'] = host
     if port:
         env['YT_PROXY_PORT'] = str(port)
+    relay = load_relay()
+    if relay is not None:
+        env['YT_PROXY_RELAY'] = relay['url']
+        if relay.get('auth'):
+            env['YT_PROXY_RELAY_AUTH'] = relay['auth']
+        else:
+            env.pop('YT_PROXY_RELAY_AUTH', None)
     return env
 
 

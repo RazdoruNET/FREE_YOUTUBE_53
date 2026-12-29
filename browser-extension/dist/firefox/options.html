@@ -37,6 +37,21 @@
   </section>
 
   <section class="card">
+    <div class="card-title">Релей (Telegram, соцсети)</div>
+    <label class="field">
+      <span>Адрес релея</span>
+      <input type="text" id="relayUrl" spellcheck="false" autocomplete="off" placeholder="https://relay.dedbox.pro">
+    </label>
+    <label class="field">
+      <span>Логин и пароль (если релей их требует)</span>
+      <input type="text" id="relayAuth" spellcheck="false" autocomplete="off" placeholder="user:password">
+    </label>
+    <div class="hint">Нужен только для сервисов, которые провайдер блокирует по IP (Telegram и др.).
+      YouTube работает напрямую. Пусто — без релея. Как поднять свой релей — см. README.</div>
+    <button id="testRelay" type="button">Проверить релей</button>
+  </section>
+
+  <section class="card">
     <div class="card-title">Свои домены</div>
     <label class="field">
       <span>Добавить (по одному в строке или через запятую)</span>
