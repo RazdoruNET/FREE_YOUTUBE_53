@@ -1,0 +1,130 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="Публичный релей Free YouTube 53: схема пути запроса и рубежи защиты">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f0f10"/>
+      <stop offset="1" stop-color="#15161a"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#ff6b35" stop-opacity="0.20"/>
+      <stop offset="1" stop-color="#ff6b35" stop-opacity="0"/>
+    </radialGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#6b7280"/>
+    </marker>
+    <marker id="arrowAccent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#ff6b35"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <circle cx="780" cy="290" r="330" fill="url(#glow)"/>
+
+  <!-- Заголовок -->
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+    <rect x="64" y="52" width="250" height="30" rx="15" fill="#ff6b35" fill-opacity="0.12" stroke="#ff6b35" stroke-opacity="0.45"/>
+    <text x="80" y="72" font-size="12" font-weight="700" letter-spacing="1.6" fill="#ff9a6b">FREE YOUTUBE 53 · RELAY</text>
+
+    <text x="64" y="128" font-size="40" font-weight="800" fill="#f5f6f8">Публичный релей: как устроен и что защищает</text>
+    <text x="64" y="164" font-size="17" fill="#9aa1ad">relay.dedbox.pro · TLS 443 · Telegram · Instagram · Facebook · TikTok · Gemini · YouTube</text>
+  </g>
+
+  <!-- Схема -->
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" text-anchor="middle">
+
+    <!-- Браузер -->
+    <rect x="64" y="235" width="118" height="110" rx="14" fill="#17181c" stroke="#2a2c33"/>
+    <text x="123" y="284" font-size="16" font-weight="700" fill="#eef0f3">Браузер</text>
+    <text x="123" y="306" font-size="11.5" fill="#7c828d">Chrome · Firefox</text>
+
+    <!-- Локальный прокси -->
+    <rect x="230" y="222" width="190" height="136" rx="14" fill="#17181c" stroke="#2a2c33"/>
+    <text x="325" y="253" font-size="15.5" font-weight="700" fill="#eef0f3">Локальный прокси</text>
+    <text x="325" y="276" font-size="12.5" font-family="'SFMono-Regular', Menlo, Consolas, monospace" fill="#ff9a6b">127.0.0.1:8443</text>
+    <text x="325" y="304" font-size="11.5" fill="#8a909b">MITM · DPI-байпас</text>
+    <text x="325" y="322" font-size="11.5" fill="#8a909b">напрямую или через релей</text>
+
+    <!-- nginx stream -->
+    <rect x="468" y="212" width="180" height="156" rx="14" fill="#17181c" stroke="#2a2c33"/>
+    <text x="558" y="244" font-size="15.5" font-weight="700" fill="#eef0f3">nginx stream</text>
+    <text x="558" y="267" font-size="12.5" font-family="'SFMono-Regular', Menlo, Consolas, monospace" fill="#ff9a6b">:443 · TLS по SNI</text>
+    <text x="558" y="299" font-size="11.5" fill="#8a909b">TLS-терминация</text>
+    <text x="558" y="317" font-size="11.5" fill="#8a909b">PROXY protocol →</text>
+    <text x="558" y="335" font-size="11.5" fill="#8a909b">реальный IP клиента</text>
+
+    <!-- Релей -->
+    <rect x="696" y="222" width="190" height="136" rx="14" fill="#1d1713" stroke="#ff6b35" stroke-opacity="0.75"/>
+    <text x="791" y="253" font-size="15.5" font-weight="700" fill="#ffffff">Релей</text>
+    <text x="791" y="276" font-size="12.5" font-family="'SFMono-Regular', Menlo, Consolas, monospace" fill="#ff9a6b">127.0.0.1:18443</text>
+    <text x="791" y="304" font-size="11.5" fill="#d8b5a4">NO_MITM:</text>
+    <text x="791" y="322" font-size="11.5" fill="#d8b5a4">видит только host:443</text>
+
+    <!-- Сервисы -->
+    <rect x="934" y="212" width="202" height="156" rx="14" fill="#17181c" stroke="#2a2c33"/>
+    <text x="1035" y="244" font-size="15.5" font-weight="700" fill="#eef0f3">Сервисы</text>
+    <g font-size="12.5" fill="#b9bec8" text-anchor="start">
+      <circle cx="972" cy="270" r="2.6" fill="#ff6b35"/>
+      <text x="984" y="274">Telegram</text>
+      <circle cx="972" cy="296" r="2.6" fill="#ff6b35"/>
+      <text x="984" y="300">Instagram · Facebook</text>
+      <circle cx="972" cy="322" r="2.6" fill="#ff6b35"/>
+      <text x="984" y="326">TikTok · Gemini</text>
+      <circle cx="972" cy="348" r="2.6" fill="#ff6b35"/>
+      <text x="984" y="352">YouTube</text>
+    </g>
+  </g>
+
+  <!-- Стрелки -->
+  <g fill="none" stroke-width="2">
+    <line x1="186" y1="290" x2="224" y2="290" stroke="#6b7280" marker-end="url(#arrow)"/>
+    <line x1="424" y1="290" x2="462" y2="290" stroke="#ff6b35" stroke-width="2.5" marker-end="url(#arrowAccent)"/>
+    <line x1="652" y1="290" x2="690" y2="290" stroke="#ff6b35" stroke-width="2.5" marker-end="url(#arrowAccent)"/>
+    <line x1="890" y1="290" x2="928" y2="290" stroke="#ff6b35" stroke-width="2.5" marker-end="url(#arrowAccent)"/>
+  </g>
+
+  <!-- Обход релея для YouTube -->
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+    <rect x="64" y="392" width="588" height="44" rx="22" fill="#4ade80" fill-opacity="0.07" stroke="#4ade80" stroke-opacity="0.35"/>
+    <circle cx="88" cy="414" r="5" fill="#4ade80"/>
+    <text x="104" y="419" font-size="13.5" fill="#86efac">YouTube обычно идёт напрямую, мимо релея — через локальный DPI-байпас</text>
+  </g>
+
+  <!-- Рубежи защиты -->
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+    <g>
+      <rect x="64" y="462" width="168" height="64" rx="12" fill="#15161a" stroke="#23252b"/>
+      <text x="78" y="489" font-size="13.5" font-weight="700" fill="#eef0f3">Белый список</text>
+      <text x="78" y="509" font-size="10.5" fill="#8a909b">только домены из списка</text>
+    </g>
+    <g>
+      <rect x="244" y="462" width="168" height="64" rx="12" fill="#15161a" stroke="#23252b"/>
+      <text x="258" y="489" font-size="13.5" font-weight="700" fill="#eef0f3">Порт-ACL</text>
+      <text x="258" y="509" font-size="10.5" fill="#8a909b">CONNECT только :443</text>
+    </g>
+    <g>
+      <rect x="424" y="462" width="168" height="64" rx="12" fill="#15161a" stroke="#23252b"/>
+      <text x="438" y="489" font-size="13.5" font-weight="700" fill="#eef0f3">DoH fail-closed</text>
+      <text x="438" y="509" font-size="10.5" fill="#8a909b">нет DoH — нет связи</text>
+    </g>
+    <g>
+      <rect x="604" y="462" width="168" height="64" rx="12" fill="#15161a" stroke="#23252b"/>
+      <text x="618" y="489" font-size="13.5" font-weight="700" fill="#eef0f3">Лимиты</text>
+      <text x="618" y="509" font-size="10.5" fill="#8a909b">64 на IP · 512 всего</text>
+    </g>
+    <g>
+      <rect x="784" y="462" width="168" height="64" rx="12" fill="#15161a" stroke="#23252b"/>
+      <text x="798" y="489" font-size="13.5" font-weight="700" fill="#eef0f3">Реальный IP</text>
+      <text x="798" y="509" font-size="10.5" fill="#8a909b">PROXY protocol из nginx</text>
+    </g>
+    <g>
+      <rect x="964" y="462" width="172" height="64" rx="12" fill="#15161a" stroke="#23252b"/>
+      <text x="978" y="489" font-size="13.5" font-weight="700" fill="#eef0f3">Изоляция</text>
+      <text x="978" y="509" font-size="10.5" fill="#8a909b">read_only · cap_drop ALL</text>
+    </g>
+  </g>
+
+  <!-- Подвал -->
+  <g font-family="'SFMono-Regular', Menlo, Consolas, monospace" font-size="12">
+    <text x="64" y="590" fill="#6b7280">relay.dedbox.pro · TLS не вскрывается</text>
+    <text x="1136" y="590" text-anchor="end" fill="#6b7280">github.com/RazdoruNET/FREE_YOUTUBE_53</text>
+  </g>
+</svg>
