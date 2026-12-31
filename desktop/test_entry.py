@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import shutil
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import desktop_entry
@@ -47,6 +53,39 @@ class EntryDispatchTest(unittest.TestCase):
         self.assertEqual(code, 3)
         app_main.assert_called_once_with([])
         host.assert_not_called()
+
+
+class CaTrustTest(unittest.TestCase):
+    def setUp(self):
+        certs = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, certs, ignore_errors=True)
+        raw = bytes(range(64))
+        (certs / 'ca.pem').write_text(
+            '-----BEGIN CERTIFICATE-----\n'
+            + base64.b64encode(raw).decode()
+            + '\n-----END CERTIFICATE-----\n',
+            encoding='utf-8')
+        self.digest = hashlib.sha256(raw).hexdigest().upper()
+        for patcher in (mock.patch.object(desktop_app.backend, 'certs_dir', return_value=certs),
+                        mock.patch.object(desktop_app.sys, 'platform', 'darwin')):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _keychain_output(self, digest: str) -> subprocess.CompletedProcess:
+        return subprocess.CompletedProcess(
+            args=[], returncode=0, stdout='SHA-256 hash: {}\n'.format(digest), stderr='')
+
+    def test_trusted_when_same_certificate_in_keychain(self):
+        with mock.patch.object(desktop_app.subprocess, 'run',
+                               return_value=self._keychain_output(self.digest)):
+            self.assertTrue(desktop_app.ca_trusted())
+
+    def test_not_trusted_for_other_yt_proxy_certificate(self):
+        other = desktop_app.subprocess.CompletedProcess(
+            args=[], returncode=0,
+            stdout='SHA-256 hash: {}\n'.format('00' * 32), stderr='')
+        with mock.patch.object(desktop_app.subprocess, 'run', return_value=other):
+            self.assertFalse(desktop_app.ca_trusted())
 
 
 if __name__ == '__main__':

@@ -64,7 +64,7 @@ DPI? Ебанулся какой нахуй DPI это килотонны баб
    Сертификаты проверяются при каждом старте: наличие файлов, срок действия и соответствие key.pem ↔ cert.pem. Битые или отсутствующие файлы пересоздаются автоматически. Отдельные команды:
 
    python3 proxy.py --check-certs     # только проверка сертификатов, без запуска
-   python3 proxy.py --regen-certs     # принудительный перевыпуск (нужно заново импортировать cert.pem!)
+   python3 proxy.py --regen-certs     # принудительный перевыпуск (нужно заново импортировать ca.pem!)
    python3 proxy.py --check-telegram  # проверить доступность релея и DC Telegram
    python3 proxy.py --check-gemini    # пускает ли Gemini текущая сеть и релей
    python3 proxy.py --scan-telegram   # найти хоть один незаблокированный адрес DC Telegram
@@ -102,17 +102,17 @@ DPI? Ебанулся какой нахуй DPI это килотонны баб
 Важно: `YT_PROXY_INTERNAL_PORT` (8444) в контейнере слушает только loopback и наружу не публикуется — в него ходит лишь сам прокси. Расширение при этом указывает на `127.0.0.1:8443`, то есть на опубликованный порт.
 
 ## 3. Настройка доверия сертификату (Критически важный этап)
-Чтобы избежать системных ошибок защиты (NET::ERR_CERT_AUTHORITY_INVALID и HSTS), операционная система должна доверять сгенерированному локальному файлу certs/cert.pem.
+Чтобы избежать системных ошибок защиты (NET::ERR_CERT_AUTHORITY_INVALID и HSTS), операционная система должна доверять сгенерированному локальному корневому сертификату certs/ca.pem.
 ##  Инструкция для macOS:
 
    1. Откройте приложение Связка ключей (Keychain Access).
    2. Перейдите в раздел Система -> Сертификаты.
-   3. Перетащите туда файл certs/cert.pem.
+   3. Перетащите туда файл certs/ca.pem.
    4. Кликните по нему дважды, откройте вкладку Доверие (Trust) и в поле «При использовании этого сертификата» выберите Всегда доверять (Always Trust).
 
 ## 🐧 Инструкция для Linux (Ubuntu/Debian):
 
-sudo cp certs/cert.pem /usr/local/share/ca-certificates/yt-proxy.crt
+sudo cp certs/ca.pem /usr/local/share/ca-certificates/yt-proxy.crt
 sudo update-ca-certificates
 
 ## 🪟 Инструкция для Windows:
@@ -120,7 +120,7 @@ sudo update-ca-certificates
    1. Нажмите Win + R, введите certlm.msc (Сертификаты локального компьютера).
    2. Перейдите в папки Доверенные корневые центры сертификации -> Сертификаты.
    3. Нажмите правой кнопкой мыши -> Все задачи -> Импорт.
-   4. Укажите путь к файлу certs/cert.pem и завершите импорт, согласившись с предупреждением безопасности.
+   4. Укажите путь к файлу certs/ca.pem и завершите импорт, согласившись с предупреждением безопасности.
 
 ------------------------------
 ## 🌐 Интеграция с браузером## Вариант А: Готовое расширение (Chrome, Яндекс Браузер, Firefox)
@@ -365,7 +365,7 @@ Google отказывает не по SNI, а по **стране IP**: с ро�
 
 Схему `socks5://` понимает и общий релей: `YT_PROXY_RELAY=socks5://host:1080`.
 
-Если `YT_PROXY_GEMINI_RELAY` не задан, домены Gemini идут через общий `YT_PROXY_RELAY` — они входят в его список по умолчанию. TLS для Gemini остаётся сквозным: прокси не расшифровывает этот трафик, клиент видит настоящий сертификат Google, поэтому импортировать `certs/cert.pem` для Gemini не нужно.
+Если `YT_PROXY_GEMINI_RELAY` не задан, домены Gemini идут через общий `YT_PROXY_RELAY` — они входят в его список по умолчанию. TLS для Gemini остаётся сквозным: прокси не расшифровывает этот трафик, клиент видит настоящий сертификат Google, поэтому импортировать `certs/ca.pem` для Gemini не нужно.
 
 В релей уходят домены из списка `GEMINI_DOMAINS` в `proxy.py`: `generativelanguage.googleapis.com`, `cloudcode-pa.googleapis.com`, `aiplatform.googleapis.com`, `oauth2.googleapis.com`, `accounts.google.com`, `www.googleapis.com`, `play.googleapis.com`, `cloudresourcemanager.googleapis.com`, `iamcredentials.googleapis.com`, `monitoring.googleapis.com`. Переменная `YT_PROXY_RELAY_DOMAINS` по-прежнему перекрывает список общего релея целиком, но на отдельный релей Gemini она не влияет.
 

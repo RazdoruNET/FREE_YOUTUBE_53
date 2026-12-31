@@ -1716,17 +1716,19 @@ def san_names() -> list:
     return names
 
 
-def _openssl_config() -> str:
+def _openssl_config(cn: str = 'YT-Proxy') -> str:
     alt_names = '\n'.join(
         f'DNS.{i} = {name}' for i, name in enumerate(san_names(), 1)
     )
+    # LibreSSL (системный /usr/bin/openssl на macOS) игнорирует -subj, если в
+    # конфиге заданы prompt = no и [dn] — CN берётся только отсюда.
     return f"""\
 [ req ]
 distinguished_name = dn
 prompt             = no
 
 [ dn ]
-CN = YT-Proxy
+CN = {cn}
 
 [ v3_req ]
 basicConstraints = critical, CA:FALSE
@@ -1772,6 +1774,13 @@ def _cert_not_after(cert_file: str) -> str:
     return raw.split('=', 1)[1] if '=' in raw else raw
 
 
+def _cert_dn(cert_file: str, flag: str) -> str:
+    """DN сертификата (subject/issuer) в каноническом виде — LibreSSL добавляет пробелы."""
+    raw = _openssl_text(['x509', '-in', cert_file, '-noout', flag]).strip()
+    value = raw.split('=', 1)[1] if '=' in raw else raw
+    return ''.join(value.split())
+
+
 def _cert_sans(cert_file: str) -> list:
     text = _openssl_text(['x509', '-in', cert_file, '-noout', '-text'])
     marker = 'Subject Alternative Name'
@@ -1796,8 +1805,10 @@ def generate_certs() -> None:
     """Создаёт локальный CA и листовой сертификат со всеми SAN доменов MITM."""
     os.makedirs(CERTS_DIR, exist_ok=True)
     conf_file = cert_path(OPENSSL_CONF_FILE)
-    with open(conf_file, 'w', encoding='utf-8') as fh:
-        fh.write(_openssl_config())
+
+    def write_config(cn: str) -> None:
+        with open(conf_file, 'w', encoding='utf-8') as fh:
+            fh.write(_openssl_config(cn))
 
     ca_key, ca_cert = cert_path(CA_KEY_FILE), cert_path(CA_CERT_FILE)
     srv_key = cert_path(SERVER_KEY_FILE)
@@ -1805,6 +1816,7 @@ def generate_certs() -> None:
     days = str(CERT_VALID_DAYS)
 
     log.info("🔐 Генерация локального УЦ (certs/ca.pem)...")
+    write_config('YT-Proxy-CA')
     _openssl(['genrsa', '-out', ca_key, '2048'])
     _openssl([
         'req', '-x509', '-new', '-key', ca_key, '-sha256', '-days', days,
@@ -1813,6 +1825,7 @@ def generate_certs() -> None:
     ])
 
     log.info("🔐 Генерация сертификата прокси (certs/cert.pem)...")
+    write_config('YT-Proxy')
     _openssl([
         'req', '-new', '-nodes', '-newkey', 'rsa:2048',
         '-keyout', srv_key, '-out', srv_csr, '-subj', '/CN=YT-Proxy',
@@ -1863,6 +1876,18 @@ def inspect_certs() -> tuple:
         if missing:
             shown = ', '.join(missing[:5]) + (' ...' if len(missing) > 5 else '')
             warnings.append(f"в cert.pem нет SAN: {shown} (пересоздайте: --regen-certs)")
+
+        subject = _cert_dn(srv_cert, '-subject')
+        issuer = _cert_dn(srv_cert, '-issuer')
+        if subject and subject == issuer:
+            errors.append(
+                "cert.pem самоподписан (subject совпадает с issuer) — "
+                "macOS не строит цепочку, пересоздайте: --regen-certs"
+            )
+        elif os.path.exists(ca_cert):
+            ca_subject = _cert_dn(ca_cert, '-subject')
+            if ca_subject and issuer != ca_subject:
+                errors.append("cert.pem выпущен не этим ca.pem — пересоздайте: --regen-certs")
     except CertError as exc:
         errors.append(str(exc))
         return errors, warnings

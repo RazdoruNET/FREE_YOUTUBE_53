@@ -11,10 +11,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import shlex
 import signal
+import ssl
 import subprocess
 import sys
 import threading
@@ -111,15 +113,38 @@ def cert_file() -> Path:
     return backend.certs_dir() / 'cert.pem'
 
 
+def ca_file() -> Path:
+    return backend.certs_dir() / 'ca.pem'
+
+
+def cert_sha256(path: Path) -> str | None:
+    """SHA-256 сертификата в hex — в том же виде, как его печатает security -Z."""
+    try:
+        der = ssl.PEM_cert_to_DER_cert(path.read_text(encoding='utf-8', errors='ignore'))
+    except (OSError, ValueError, ssl.SSLError):
+        return None
+    return hashlib.sha256(der).hexdigest().upper()
+
+
 def ca_trusted() -> bool:
     """Уже импортирован наш корневой сертификат в системное хранилище?"""
     if sys.platform != 'darwin':
         return False
+    digest = cert_sha256(ca_file())
+    if digest is None:
+        return False
     proc = subprocess.run(
-        ['/usr/bin/security', 'find-certificate', '-c', 'YT-Proxy',
+        ['/usr/bin/security', 'find-certificate', '-a', '-Z',
          '/Library/Keychains/System.keychain'],
-        capture_output=True, timeout=30)
-    return proc.returncode == 0
+        capture_output=True, text=True, timeout=30)
+    if proc.returncode != 0:
+        return False
+    hashes = {
+        line.split(':', 1)[1].strip().upper()
+        for line in proc.stdout.splitlines()
+        if 'SHA-256 HASH:' in line.upper()
+    }
+    return digest in hashes
 
 
 def install_ca(path: Path) -> str:
@@ -410,8 +435,8 @@ class TrayApp:
 
     def _install_certificate(self) -> None:
         try:
-            path = cert_file()
-            if not path.exists():
+            path = ca_file()
+            if not path.exists() or not cert_file().exists():
                 proc = self.runner.run_cli('--regen-certs')
                 if proc.returncode != 0:
                     raise RuntimeError(

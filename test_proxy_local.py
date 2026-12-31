@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import ssl
 import subprocess
 import tempfile
@@ -571,6 +572,59 @@ class RelayTlsAndPolicyTest(unittest.TestCase):
                  'YT_PROXY_TLS_CERT': '/nonexistent/cert.pem',
                  'YT_PROXY_TLS_KEY': '/nonexistent/key.pem'}):
             self.assertEqual(asyncio.run(proxy.main()), 1)
+
+
+class CertsGenerationTest(unittest.TestCase):
+    """Выпуск локального УЦ: LibreSSL (системный openssl на macOS) игнорирует -subj."""
+
+    def setUp(self):
+        self.certs = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.certs, ignore_errors=True)
+
+    def test_openssl_config_sets_cn(self):
+        self.assertIn('CN = YT-Proxy-CA', proxy._openssl_config('YT-Proxy-CA'))
+        self.assertIn('CN = YT-Proxy\n', proxy._openssl_config())
+
+    def test_generated_leaf_is_issued_by_ca(self):
+        with mock.patch.object(proxy, 'CERTS_DIR', self.certs):
+            proxy.generate_certs()
+            errors, _ = proxy.inspect_certs()
+
+        self.assertEqual(errors, [])
+        leaf_subject = proxy._cert_dn(os.path.join(self.certs, 'cert.pem'), '-subject')
+        leaf_issuer = proxy._cert_dn(os.path.join(self.certs, 'cert.pem'), '-issuer')
+        ca_subject = proxy._cert_dn(os.path.join(self.certs, 'ca.pem'), '-subject')
+        self.assertIn('CN=YT-Proxy', leaf_subject)
+        self.assertIn('CN=YT-Proxy-CA', leaf_issuer)
+        self.assertEqual(ca_subject, leaf_issuer)
+        self.assertNotEqual(leaf_subject, leaf_issuer)
+
+    def test_inspect_reports_self_issued_leaf(self):
+        subprocess.run([
+            'openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+            '-keyout', os.path.join(self.certs, 'key.pem'),
+            '-out', os.path.join(self.certs, 'cert.pem'),
+            '-days', '365', '-subj', '/CN=YT-Proxy',
+        ], check=True, capture_output=True)
+        with mock.patch.object(proxy, 'CERTS_DIR', self.certs):
+            errors, _ = proxy.inspect_certs()
+        self.assertTrue(any('самоподписан' in error for error in errors), errors)
+
+    def test_libressl_gets_distinct_ca_name(self):
+        """Системный LibreSSL (macOS) берёт CN из конфига и игнорирует -subj."""
+        openssl = shutil.which('openssl', path='/usr/bin:/bin')
+        if not openssl:
+            self.skipTest('системный openssl не найден')
+        version = subprocess.run([openssl, 'version'], capture_output=True, text=True).stdout
+        if 'LibreSSL' not in version:
+            self.skipTest('системный openssl не LibreSSL')
+        with mock.patch.object(proxy, 'CERTS_DIR', self.certs), \
+             mock.patch.dict(os.environ, {'PATH': '/usr/bin:/bin'}):
+            proxy.generate_certs()
+            errors, _ = proxy.inspect_certs()
+            subject = proxy._cert_dn(os.path.join(self.certs, 'ca.pem'), '-subject')
+        self.assertEqual(errors, [])
+        self.assertEqual(subject, '/CN=YT-Proxy-CA')
 
 
 if __name__ == '__main__':
